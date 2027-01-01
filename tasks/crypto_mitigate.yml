@@ -200,6 +200,19 @@
         mode: '0755'
       when: deploy_sshd_dropin | default(false) | bool
 
+    # Some hosts have no Include line, so the drop-in would be ignored.
+    # sshd uses the first value it reads, so the Include must come first.
+    - name: Ensure sshd_config reads the drop-in directory
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^\s*Include\s+/etc/ssh/sshd_config\.d/'
+        line: 'Include /etc/ssh/sshd_config.d/*.conf'
+        insertbefore: BOF
+        backup: true
+        validate: 'sshd -t -f %s'
+      when: deploy_sshd_dropin | default(false) | bool
+      notify: restart sshd
+
     - name: Deploy sshd crypto hardening drop-in
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../templates/10-crypto-hardening.conf.j2"

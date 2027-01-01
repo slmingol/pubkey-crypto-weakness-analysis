@@ -40,14 +40,13 @@ endif
 
 # $(call step,Title,command text shown dimmed)
 step = @printf '\n$(BOLD)$(CYAN)▶ %s$(RESET)\n$(DIM)  $$ %s$(RESET)\n\n' '$(1)' '$(subst ','\'',$(2))'
-ok   = printf '\n$(BOLD)$(GREEN)✔ $(1)$(RESET)\n' || true
+ok   = { printf '\n$(BOLD)$(GREEN)✔ $(1)$(RESET)\n'; }
 fail = { printf '\n$(BOLD)$(RED)✖ $(1) failed$(RESET)\n'; exit 1; }
 
 # ── commands ──────────────────────────────────────────────────────────────────
 AP  = ansible-playbook -i $(INVENTORY) $(VAULT_ARGS)
 # --limit also limits the localhost plays (report, firewalls), so add localhost back.
-COMMA := ,
-LIM = $(if $(LIMIT),--limit '$(LIMIT)$(COMMA)localhost')
+LIM = $(if $(LIMIT),--limit 'localhost:$(LIMIT)')
 EV  = $(if $(TARGET),-e 'target_hosts=$(TARGET)') $(if $(FLAGS),-e '$(FLAGS)')
 
 AUDIT_CMD = $(AP) tasks/crypto_audit.yml $(LIM) $(EV)
