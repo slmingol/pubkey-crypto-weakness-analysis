@@ -174,6 +174,17 @@
       when: remove_ed25519_host_key | default(false) | bool
       notify: restart sshd
 
+    # Fedora and RHEL recreate a missing host key each time sshd starts.
+    - name: Stop Fedora/RHEL from recreating the Ed25519 host key
+      ansible.builtin.systemd:
+        name: sshd-keygen@ed25519.service
+        masked: true
+      when:
+        - remove_ed25519_host_key | default(false) | bool
+        - ansible_os_family == 'RedHat'
+        - _ed25519_removal is not skipped
+        - "'KEPT_NO_REPLACEMENT' not in _ed25519_removal.stdout"
+
     - name: Warn when Ed25519 host key stays
       ansible.builtin.debug:
         msg: "{{ inventory_hostname }}: Ed25519 host key kept. No P-521 ECDSA or RSA>=3072 host key exists to replace it."
@@ -191,6 +202,12 @@
       register: _hostkeys_other
       changed_when: false
       check_mode: false
+      when: deploy_sshd_dropin | default(false) | bool
+
+    - name: Check whether the Ed25519 host key is still present
+      ansible.builtin.stat:
+        path: /etc/ssh/ssh_host_ed25519_key
+      register: _ed25519_present
       when: deploy_sshd_dropin | default(false) | bool
 
     - name: Ensure sshd_config.d directory exists
@@ -220,6 +237,11 @@
         mode: '0644'
       vars:
         _drop_p256_hostkey: "{{ (_hostkeys_other.stdout | default('0') | trim | int) > 0 }}"
+        # Only drop the ssh-ed25519 algorithm when the key is gone and another key remains.
+        _drop_ed25519_alg: >-
+          {{ (remove_ed25519_host_key | default(false) | bool)
+             and not (_ed25519_present.stat.exists | default(true))
+             and (_hostkeys_other.stdout | default('0') | trim | int) > 0 }}
       when: deploy_sshd_dropin | default(false) | bool
       notify: restart sshd
 
