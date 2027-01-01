@@ -19,7 +19,7 @@ hosts = sorted(r['hosts'], key=lambda h: (-h['critical_count'], -h['high_count']
 S = r['summary']
 SEV = ['critical', 'high', 'medium']
 LABEL = {'critical': 'Critical', 'high': 'High', 'medium': 'Medium'}
-MEANING = {'critical': 'Disallowed now', 'high': 'Disallowed Dec 31 2027', 'medium': 'Deprecated Dec 31 2028'}
+MEANING = {'critical': 'disallowed now', 'high': 'disallowed Dec 31, 2027', 'medium': 'deprecated Dec 31, 2028'}
 
 # group identical findings across hosts
 groups = collections.OrderedDict()
@@ -67,7 +67,7 @@ o.append(f'<div class="card"><b>{len(S.get("hosts_skipped",[]))}</b><span>hosts 
 if S.get('hosts_unreachable'):
     o.append(f'<div class="card high"><b>{len(S["hosts_unreachable"])}</b><span>hosts unreachable</span></div>')
 for s in SEV:
-    o.append(f'<div class="card {s}"><b>{S[s]}</b><span>{LABEL[s]}: {MEANING[s].lower()}</span></div>')
+    o.append(f'<div class="card {s}"><b>{S[s]}</b><span>{LABEL[s]}: {MEANING[s]}</span></div>')
 o.append('</div>')
 crit_types = collections.Counter(k[1] for k in groups if k[0] == 'critical')
 o.append('<div class="note"><b>Read this first.</b> ')
@@ -91,8 +91,12 @@ o.append('Weak MACs (<code>hmac-sha1</code>, <code>umac-64</code>) rate Medium. 
 
 # ---- deadlines
 o.append('<h2>Deadlines</h2><table><tr><th>Date</th><th>What</th></tr>')
-for k, v in r.get('deadlines', {}).items():
-    o.append(f'<tr><td>{e(k.replace("_"," ").replace("disallowed","Disallowed").replace("deprecated","Deprecated"))}</td><td>{e(v)}</td></tr>')
+_DL = [('disallowed_now', 'Disallowed now'), ('disallowed_dec_2027', 'Disallowed Dec 31, 2027'),
+       ('deprecated_dec_2028', 'Deprecated Dec 31, 2028'), ('disallowed_dec_2032', 'Disallowed Dec 31, 2032')]
+_dl = r.get('deadlines', {})
+for k, label in _DL:
+    if k in _dl:
+        o.append(f'<tr><td>{e(label)}</td><td>{e(_dl[k])}</td></tr>')
 o.append('</table>')
 
 # ---- grouped findings

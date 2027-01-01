@@ -180,7 +180,7 @@
                   elif a in MEDIUM_KEX:
                       findings.append({'type': 'sshd_kex', 'severity': 'medium',
                           'item': a, 'detail': f'KexAlgorithm {a} (P-384) acceptable through Dec 2028, then deprecated',
-                          'fix': 'Plan migration to ecdh-sha2-nistp521 or diffie-hellman-group18-sha512'})
+                          'fix': 'Prefer mlkem768x25519-sha256 or sntrup761x25519-sha512 (OpenSSH 9.0+ or 9.9+). Remove this one with KexAlgorithms -ecdh-sha2-nistp384 when every client supports a hybrid'})
 
               for algo in sshd_data['hka']:
                   a = algo.strip()
