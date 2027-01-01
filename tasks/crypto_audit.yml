@@ -54,10 +54,10 @@
           WEAK_CURVES  = {'prime256v1', 'P-256', 'secp256r1', 'P-224', 'secp224r1',
                           'P-192', 'secp192r1', 'prime192v1'}
           DEPRECATED_CURVES = {'P-384', 'secp384r1', 'P-521', 'secp521r1'}
-          WEAK_KEX    = {'ecdh-sha2-nistp256', 'ecdh-sha2-nistp384',
-                         'diffie-hellman-group14-sha1', 'diffie-hellman-group1-sha1',
-                         'diffie-hellman-group-exchange-sha1'}
-          WARN_KEX    = {'ecdh-sha2-nistp384'}  # deprecated not yet disallowed
+          WEAK_KEX    = {'diffie-hellman-group14-sha1', 'diffie-hellman-group1-sha1',
+                         'diffie-hellman-group-exchange-sha1'}  # disallowed NOW
+          HIGH_KEX    = {'ecdh-sha2-nistp256'}   # P-256: disallowed Dec 2027
+          MEDIUM_KEX  = {'ecdh-sha2-nistp384'}   # P-384: acceptable through Dec 2028
           WEAK_HKA    = {'ecdsa-sha2-nistp256', 'ssh-ed25519'}
           WEAK_MAC    = {'hmac-sha1', 'hmac-md5', 'hmac-sha1-96', 'hmac-md5-96',
                          'umac-64@openssh.com', 'umac-64-etm@openssh.com'}
@@ -123,14 +123,18 @@
 
               for algo in sshd_data['kex']:
                   a = algo.strip()
-                  if a in WEAK_KEX and a not in WARN_KEX:
+                  if a in WEAK_KEX:
                       findings.append({'type': 'sshd_kex', 'severity': 'critical',
                           'item': a, 'detail': f'Disallowed KexAlgorithm in effective sshd config: {a}',
                           'fix': 'Remove from KexAlgorithms in sshd_config.d drop-in'})
-                  elif a in WARN_KEX:
+                  elif a in HIGH_KEX:
                       findings.append({'type': 'sshd_kex', 'severity': 'high',
-                          'item': a, 'detail': f'Deprecated KexAlgorithm {a} (ecdh-sha2-nistp384 deprecated now)',
+                          'item': a, 'detail': f'Deprecated KexAlgorithm {a} (P-256, disallowed Dec 2027)',
                           'fix': 'Replace with ecdh-sha2-nistp521 or diffie-hellman-group18-sha512'})
+                  elif a in MEDIUM_KEX:
+                      findings.append({'type': 'sshd_kex', 'severity': 'medium',
+                          'item': a, 'detail': f'KexAlgorithm {a} (P-384) acceptable through Dec 2028, then deprecated',
+                          'fix': 'Plan migration to ecdh-sha2-nistp521 or diffie-hellman-group18-sha512'})
 
               for algo in sshd_data['hka']:
                   a = algo.strip()
@@ -465,14 +469,14 @@
 
     - name: Ensure report output directory exists
       ansible.builtin.file:
-        path: "{{ inventory_dir }}/web/data"
+        path: "{{ playbook_dir }}/../web/data"
         state: directory
         mode: '0755'
 
     - name: Write crypto audit report JSON
       ansible.builtin.copy:
         content: "{{ _report | to_nice_json }}\n"
-        dest: "{{ inventory_dir }}/web/data/crypto_audit_report.json"
+        dest: "{{ playbook_dir }}/../web/data/crypto_audit_report.json"
       vars:
         _hosts: "{{ _host_results | default([]) }}"
         _pfsense: "{{ pfsense_audit_result | default({}) }}"
