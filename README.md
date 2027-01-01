@@ -6,6 +6,8 @@ Ansible audit and mitigation playbooks for cryptographic weaknesses disclosed in
 
 On December 30, 2026, NSA, CISA, NIST, ODNI, and the Office of the National Cyber Director issued a joint statement disclosing that advances in cryptanalysis (attributed to AI/ML techniques at U.S. frontier labs) had weakened several widely deployed public-key algorithm families beyond prior security assumptions. NIST simultaneously accelerated its crypto transition timeline.
 
+**Sources and confidence.** The transition dates and algorithm lists come from the NIST transition page (read in full). The joint statement itself comes from press coverage: [The Register](https://www.theregister.com/security/2026/12/31/nsa-names-the-crypto-algos-ai-has-weakened-ruins-nye-plans-everywhere/5318764) and [Tom's Hardware](https://www.tomshardware.com/tech-industry/cyber-security/nsa-cisa-and-nist-confirm-ai-discovered-weaknesses-in-public-key-cryptography-us-government-urges-immediate-mitigation-as-chrome-and-firefox-prepare-to-drop-p-256-certificates-by-march-2027). The author did not read the agencies' own release. Check the dates against NIST before you act on them.
+
 ### Affected Algorithms
 
 | Algorithm | Status | Deadline |
@@ -33,7 +35,7 @@ On December 30, 2026, NSA, CISA, NIST, ODNI, and the Office of the National Cybe
 
 ### Browser Impact
 
-Chrome and Firefox are preparing to drop P-256 certificates approximately March 2027 in advance of the December 2027 NIST disallow date. Any public-facing HTTPS service using a P-256 TLS certificate must reissue before then.
+Tom's Hardware reports that Chrome and Firefox will drop trust for P-256 certificates around March 2027, ahead of the December 2027 NIST disallow date. No browser vendor has confirmed this to the author. Plan to reissue any public-facing P-256 TLS certificate before then.
 
 ---
 
@@ -79,6 +81,19 @@ Scans all Linux hosts and queries pfSense via REST API. Emits a JSON report.
 
 ---
 
+## Warning
+
+The mitigation playbook changes live systems.
+
+- It replaces SSH host keys. Clients see a new host key and must update `known_hosts`.
+- It rewrites `sshd_config.d` and restarts `sshd`. A bad change can lock you out. Keep a second SSH session open.
+- The pfSense and OPNsense plays renegotiate VPN tunnels. The remote peer must accept the new DH group.
+- Run `--check --diff` first. Test on one host first.
+- The OPNsense play was tested only against a mock API.
+- The software comes with no warranty.
+
+---
+
 ## Usage
 
 ### Prerequisites
@@ -98,6 +113,9 @@ ansible-playbook -i inventory/hosts tasks/crypto_audit.yml
 
 # Review report
 cat web/data/crypto_audit_report.json | python3 -m json.tool | less
+
+# Or build one HTML page (summary, findings with collapsible host lists, host details)
+python3 -I scripts/render_report.py   # writes web/crypto_audit_report.html
 
 # 2. Dry-run mitigation
 ansible-playbook -i inventory/hosts tasks/crypto_mitigate.yml --check --diff
@@ -120,6 +138,10 @@ ansible-playbook -i inventory/hosts tasks/crypto_mitigate.yml \
 # 7. pfSense IPsec + OpenVPN remediation (CAUTION: restarts tunnels)
 ansible-playbook -i inventory/hosts tasks/crypto_mitigate.yml \
   -e "mitigate_pfsense=true"
+
+# Skip a group of hosts (for example, devices with no Python 3)
+ansible-playbook -i inventory/hosts tasks/crypto_audit.yml \
+  -e "target_hosts='all:!kvm_devices'"
 
 # Target a single host
 ansible-playbook -i inventory/hosts tasks/crypto_audit.yml \
@@ -184,4 +206,5 @@ These require manual action:
 - [NIST FIPS 203 — ML-KEM](https://csrc.nist.gov/publications/detail/fips/203/final)
 - [NIST FIPS 204 — ML-DSA](https://csrc.nist.gov/publications/detail/fips/204/final)
 - [NIST FIPS 205 — SLH-DSA](https://csrc.nist.gov/publications/detail/fips/205/final)
-- [Executive Order 14412 — Securing the Nation Against Advanced Cryptographic Attacks](https://www.federalregister.gov/documents/2026/06/25/2026-12909/securing-the-nation-against-advanced-cryptographic-attacks)
+- [The Register — NSA names the crypto algos AI has weakened (2026-12-31)](https://www.theregister.com/security/2026/12/31/nsa-names-the-crypto-algos-ai-has-weakened-ruins-nye-plans-everywhere/5318764)
+- [Tom's Hardware — NSA, CISA, and NIST confirm AI discovered weaknesses in public-key cryptography (2026-12-31)](https://www.tomshardware.com/tech-industry/cyber-security/nsa-cisa-and-nist-confirm-ai-discovered-weaknesses-in-public-key-cryptography-us-government-urges-immediate-mitigation-as-chrome-and-firefox-prepare-to-drop-p-256-certificates-by-march-2027)
