@@ -2,6 +2,8 @@
 # Run "make" or "make help" to list them.
 #
 # Site settings go in config.mk (git-ignored). Copy config.mk.example to start.
+# Colors: automatic on a terminal. NO_COLOR=1 or COLOR=never turns them off.
+# COLOR=always forces them on.
 
 -include config.mk
 
@@ -12,51 +14,101 @@ LIMIT      ?=
 FLAGS      ?=
 PORT       ?= 8765
 BIND       ?= 127.0.0.1
+COLOR      ?= auto
 
+# ── colors ────────────────────────────────────────────────────────────────────
+ifeq ($(COLOR),always)
+  USE_COLOR := 1
+else ifeq ($(COLOR),never)
+  USE_COLOR :=
+else
+  USE_COLOR := $(if $(NO_COLOR),,$(shell [ -t 2 ] && echo 1))
+endif
+
+ifneq ($(USE_COLOR),)
+  BOLD    := \033[1m
+  DIM     := \033[2m
+  ULINE   := \033[4m
+  RESET   := \033[0m
+  RED     := \033[31m
+  GREEN   := \033[32m
+  YELLOW  := \033[33m
+  BLUE    := \033[34m
+  MAGENTA := \033[35m
+  CYAN    := \033[36m
+endif
+
+# $(call step,Title,command text shown dimmed)
+step = @printf '\n$(BOLD)$(CYAN)▶ %s$(RESET)\n$(DIM)  $$ %s$(RESET)\n\n' '$(1)' '$(subst ','\'',$(2))'
+ok   = printf '\n$(BOLD)$(GREEN)✔ $(1)$(RESET)\n' || true
+fail = { printf '\n$(BOLD)$(RED)✖ $(1) failed$(RESET)\n'; exit 1; }
+
+# ── commands ──────────────────────────────────────────────────────────────────
 AP  = ansible-playbook -i $(INVENTORY) $(VAULT_ARGS)
 # --limit also limits the localhost plays (report, firewalls), so add localhost back.
 COMMA := ,
 LIM = $(if $(LIMIT),--limit '$(LIMIT)$(COMMA)localhost')
 EV  = $(if $(TARGET),-e 'target_hosts=$(TARGET)') $(if $(FLAGS),-e '$(FLAGS)')
 
+AUDIT_CMD = $(AP) tasks/crypto_audit.yml $(LIM) $(EV)
+PLAN_CMD  = $(AP) tasks/crypto_mitigate.yml --check --diff $(LIM) $(EV)
+FIX_CMD   = $(AP) tasks/crypto_mitigate.yml $(LIM) $(EV)
+
 .DEFAULT_GOAL := help
 .PHONY: help audit report serve plan fix lint dsa-hosts
 
-help: ## Show this list
-	@echo "Usage: make <target> [LIMIT=host,host] [FLAGS='flag=true ...'] [TARGET='all:!group']"
-	@echo
-	@awk -F':.*## ' '/^[a-z-]+:.*## /{printf "  %-10s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
-	@echo
-	@echo "Examples:"
-	@echo "  make audit"
-	@echo "  make plan LIMIT=host1.example.com"
-	@echo "  make fix  LIMIT=host1.example.com"
-	@echo "  make fix  LIMIT=host1.example.com FLAGS='rekey_host_keys=true deploy_sshd_dropin=true'"
-	@echo
-	@echo "Mitigation flags: rekey_host_keys deploy_sshd_dropin restrict_client_key_algos"
-	@echo "  remove_ed25519_host_key apply_crypto_policy update_openssl_config"
-	@echo "  regenerate_self_signed mitigate_pfsense mitigate_opnsense"
-
-audit: ## Read-only audit, writes web/data/crypto_audit_report.json
-	$(AP) tasks/crypto_audit.yml $(LIM) $(EV)
+##@ Audit
+audit: ## Read-only audit. Writes web/data/crypto_audit_report.json
+	$(call step,Audit,$(AUDIT_CMD))
+	@$(AUDIT_CMD) && $(call ok,Audit complete. Next: make report) || $(call fail,Audit)
 
 report: ## Build web/crypto_audit_report.html from the last audit
-	python3 -I scripts/render_report.py
+	$(call step,Report,python3 -I scripts/render_report.py)
+	@python3 -I scripts/render_report.py && $(call ok,Report built) || $(call fail,Report)
 
-serve: report ## Serve the HTML report (PORT=8765, BIND=127.0.0.1)
+serve: report ## Serve the HTML report (PORT=8765 BIND=127.0.0.1)
 	@mkdir -p web/public && cp web/crypto_audit_report.html web/public/index.html
-	@echo "http://$(if $(filter 0.0.0.0,$(BIND)),<this-host>,$(BIND)):$(PORT)/   (Ctrl-C to stop)"
-	python3 -I -m http.server $(PORT) --bind $(BIND) --directory web/public
-
-plan: ## Dry run of the mitigation (--check --diff). Changes nothing
-	$(AP) tasks/crypto_mitigate.yml --check --diff $(LIM) $(EV)
-
-fix: ## Apply the mitigation. Default: remove DSA host keys only
-	$(AP) tasks/crypto_mitigate.yml $(LIM) $(EV)
-
-lint: ## Syntax-check both playbooks
-	$(AP) tasks/crypto_audit.yml --syntax-check
-	$(AP) tasks/crypto_mitigate.yml --syntax-check
+	@printf '$(BOLD)$(CYAN)▶ Serving$(RESET)  $(ULINE)$(BLUE)http://$(if $(filter 0.0.0.0,$(BIND)),<this-host>,$(BIND)):$(PORT)/$(RESET)  $(DIM)(Ctrl-C to stop)$(RESET)\n'
+	@$(if $(filter 0.0.0.0,$(BIND)),printf '$(YELLOW)⚠  Open to your whole network. No login, no TLS.$(RESET)\n\n',printf '\n')
+	@python3 -I -m http.server $(PORT) --bind $(BIND) --directory web/public
 
 dsa-hosts: ## List hosts the last audit found with a DSA host key
 	@python3 -I -c "import json; r=json.load(open('web/data/crypto_audit_report.json')); print(','.join(sorted(h['hostname'] for h in r['hosts'] if any(f['type']=='ssh_host_key' and f['severity']=='critical' for f in h['findings']))) or 'none')"
+
+##@ Mitigate
+plan: ## Dry run of the mitigation (--check --diff). Changes nothing
+	$(call step,Plan (dry run),$(PLAN_CMD))
+	@$(PLAN_CMD) && $(call ok,Dry run complete. Nothing changed. Next: make fix) || $(call fail,Plan)
+
+fix: ## Apply the mitigation. Default: remove DSA host keys only
+	@printf '$(YELLOW)⚠  This changes hosts. Run "make plan" first.$(RESET)\n'
+	$(call step,Fix,$(FIX_CMD))
+	@$(FIX_CMD) && $(call ok,Fix applied. Next: make audit) || $(call fail,Fix)
+
+##@ Utilities
+lint: ## Syntax-check both playbooks
+	$(call step,Lint,ansible-playbook --syntax-check tasks/*.yml)
+	@$(AP) tasks/crypto_audit.yml --syntax-check >/dev/null && $(AP) tasks/crypto_mitigate.yml --syntax-check >/dev/null \
+	  && $(call ok,Both playbooks parse) || $(call fail,Lint)
+
+help: ## Show this list
+	@printf '\n'
+	@printf '  $(BOLD)$(MAGENTA)╭──────────────────────────────────────────────────────╮$(RESET)\n'
+	@printf '  $(BOLD)$(MAGENTA)│$(RESET)  $(BOLD)Public-key crypto audit$(RESET)                             $(BOLD)$(MAGENTA)│$(RESET)\n'
+	@printf '  $(BOLD)$(MAGENTA)│$(RESET)  $(DIM)Find and fix deprecated crypto · NIST 800-131A r3$(RESET)   $(BOLD)$(MAGENTA)│$(RESET)\n'
+	@printf '  $(BOLD)$(MAGENTA)╰──────────────────────────────────────────────────────╯$(RESET)\n'
+	@printf '\n  $(DIM)inventory$(RESET) $(INVENTORY)   $(DIM)target$(RESET) $(if $(TARGET),$(TARGET),all)\n'
+	@printf '\n  $(BOLD)Usage$(RESET)  make $(CYAN)<target>$(RESET) $(DIM)[LIMIT=host,host] [FLAGS='"'"'flag=true ...'"'"'] [TARGET='"'"'all:!group'"'"']$(RESET)\n'
+	@awk -v b='$(BOLD)' -v m='$(MAGENTA)' -v c='$(CYAN)' -v r='$(RESET)' ' \
+	  /^##@ /{printf "\n  %s%s%s%s\n", b, m, substr($$0,5), r; next} \
+	  /^[a-z-]+:.*## /{split($$0,a,":.*## "); printf "    %s%-10s%s %s\n", c, a[1], r, a[2]}' $(MAKEFILE_LIST)
+	@printf '\n  $(BOLD)Examples$(RESET)\n'
+	@printf '    $(DIM)make$(RESET) audit\n'
+	@printf '    $(DIM)make$(RESET) plan LIMIT=host1.example.com\n'
+	@printf '    $(DIM)make$(RESET) fix  LIMIT=host1.example.com\n'
+	@printf '    $(DIM)make$(RESET) fix  LIMIT=host1.example.com FLAGS='"'"'rekey_host_keys=true deploy_sshd_dropin=true'"'"'\n'
+	@printf '\n  $(BOLD)Mitigation flags$(RESET)  $(DIM)(FLAGS=...)$(RESET)\n'
+	@printf '    $(GREEN)rekey_host_keys$(RESET) $(GREEN)deploy_sshd_dropin$(RESET) $(GREEN)remove_ed25519_host_key$(RESET)\n'
+	@printf '    $(GREEN)apply_crypto_policy$(RESET) $(GREEN)update_openssl_config$(RESET) $(GREEN)regenerate_self_signed$(RESET)\n'
+	@printf '    $(YELLOW)restrict_client_key_algos$(RESET) $(DIM)blocks Ed25519 login keys$(RESET)\n'
+	@printf '    $(RED)mitigate_pfsense$(RESET) $(RED)mitigate_opnsense$(RESET) $(DIM)renegotiate VPN tunnels$(RESET)\n\n'
