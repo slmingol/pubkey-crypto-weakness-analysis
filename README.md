@@ -208,3 +208,7 @@ These require manual action:
 - [NIST FIPS 205 — SLH-DSA](https://csrc.nist.gov/publications/detail/fips/205/final)
 - [The Register — NSA names the crypto algos AI has weakened (2026-12-31)](https://www.theregister.com/security/2026/12/31/nsa-names-the-crypto-algos-ai-has-weakened-ruins-nye-plans-everywhere/5318764)
 - [Tom's Hardware — NSA, CISA, and NIST confirm AI discovered weaknesses in public-key cryptography (2026-12-31)](https://www.tomshardware.com/tech-industry/cyber-security/nsa-cisa-and-nist-confirm-ai-discovered-weaknesses-in-public-key-cryptography-us-government-urges-immediate-mitigation-as-chrome-and-firefox-prepare-to-drop-p-256-certificates-by-march-2027)
+
+## License
+
+[MIT](LICENSE)
