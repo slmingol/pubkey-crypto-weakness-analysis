@@ -64,6 +64,8 @@ o.append(f'<p class="sub">Basis: {e(r.get("nist_reference",""))}. Audit run {e(g
 o.append('<h2>Summary</h2><div class="cards">')
 o.append(f'<div class="card"><b>{S["hosts_checked"]}</b><span>hosts checked</span></div>')
 o.append(f'<div class="card"><b>{len(S.get("hosts_skipped",[]))}</b><span>hosts skipped</span></div>')
+if S.get('hosts_unreachable'):
+    o.append(f'<div class="card high"><b>{len(S["hosts_unreachable"])}</b><span>hosts unreachable</span></div>')
 for s in SEV:
     o.append(f'<div class="card {s}"><b>{S[s]}</b><span>{LABEL[s]}: {MEANING[s].lower()}</span></div>')
 o.append('</div>')
@@ -77,7 +79,14 @@ else:
     o.append(f'{ncrit} finding(s) are disallowed now. ')
     if dsa:
         o.append(f'DSA host keys: {sum(len(groups[k]["hosts"]) for k in dsa)} host(s). ')
-o.append(f'Every host also has the default P-256 ECDSA and Ed25519 SSH host keys. NIST deprecates them now and disallows them on Dec 31 2027. ')
+def _hosts_with(*needles):
+    return sorted({h for k, g in groups.items() if k[0] == 'high' and all(n in k[2] for n in needles) for h in g['hosts']})
+_p256 = _hosts_with('P-256', 'host key'); _ed = _hosts_with('Ed25519 host key')
+_parts = []
+if _p256: _parts.append(f'{len(_p256)} host(s) still have a P-256 ECDSA host key')
+if _ed: _parts.append(f'{len(_ed)} host(s) still have an Ed25519 host key')
+if _parts:
+    o.append(' and '.join(_parts) + '. NIST deprecates them now and disallows them on Dec 31 2027. ')
 o.append('Weak MACs (<code>hmac-sha1</code>, <code>umac-64</code>) rate Medium. The advisory does not name any MAC.</div>')
 
 # ---- deadlines
@@ -99,6 +108,8 @@ o.append('</table>')
 o.append('<h2>Hosts</h2><table class="fx"><colgroup><col style="width:26%"><col style="width:26%"><col style="width:8%"><col style="width:8%"><col style="width:8%"><col style="width:24%"></colgroup><tr><th>Host</th><th>OS</th><th class="n">Crit</th><th class="n">High</th><th class="n">Med</th><th>Mix</th></tr>')
 for h in hosts:
     o.append(f'<tr><td>{e(h["hostname"])}</td><td>{e(h.get("distribution","").strip())}</td><td class="n">{h["critical_count"]}</td><td class="n">{h["high_count"]}</td><td class="n">{h["medium_count"]}</td><td><div class="bar">{bar(h)}</div></td></tr>')
+for un in S.get('hosts_unreachable', []):
+    o.append(f'<tr><td>{e(un)}</td><td class="mut" colspan="5">Unreachable: SSH connection failed. Not audited.</td></tr>')
 for sk in S.get('hosts_skipped', []):
     o.append(f'<tr><td>{e(sk)}</td><td class="mut" colspan="5">Skipped: Python older than 3.9 on the host. Not audited.</td></tr>')
 o.append('</table>')

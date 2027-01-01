@@ -63,12 +63,12 @@ audit: ## Read-only audit. Writes web/data/crypto_audit_report.json
 
 report: ## Build web/crypto_audit_report.html from the last audit
 	$(call step,Report,python3 -I scripts/render_report.py)
-	@python3 -I scripts/render_report.py && $(call ok,Report built) || $(call fail,Report)
+	@python3 -I scripts/render_report.py && mkdir -p web/public && cp web/crypto_audit_report.html web/public/index.html && $(call ok,Report built. A running make serve shows it now) || $(call fail,Report)
 
 serve: report ## Serve the HTML report (PORT=8765 BIND=127.0.0.1)
 	@mkdir -p web/public && cp web/crypto_audit_report.html web/public/index.html
 	@printf '$(BOLD)$(CYAN)▶ Serving$(RESET)  $(ULINE)$(BLUE)http://$(if $(filter 0.0.0.0,$(BIND)),<this-host>,$(BIND)):$(PORT)/$(RESET)  $(DIM)(Ctrl-C to stop)$(RESET)\n'
-	@$(if $(filter 0.0.0.0,$(BIND)),printf '$(YELLOW)⚠  Open to your whole network. No login, no TLS.$(RESET)\n\n',printf '\n')
+	@if [ "$(BIND)" = "0.0.0.0" ]; then printf '$(YELLOW)⚠  Open to your whole network. No login and no TLS.$(RESET)\n\n'; else printf '\n'; fi
 	@python3 -I -m http.server $(PORT) --bind $(BIND) --directory web/public
 
 dsa-hosts: ## List hosts the last audit found with a DSA host key
