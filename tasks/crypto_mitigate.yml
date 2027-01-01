@@ -1,0 +1,507 @@
+---
+# Mitigation: remediates deprecated/disallowed cryptographic algorithms per
+# NIST SP 800-131A Rev 3 and NSA/CISA/NIST joint advisory (December 30, 2026).
+#
+# DEFAULT behavior (no extra vars):
+#   - Regenerates P-256 ECDSA host keys to P-521 in place
+#   - Regenerates RSA host keys < 3072 bits to RSA-4096
+#   - Removes DSA host keys
+#   - Adds /etc/ssh/sshd_config.d/10-crypto-hardening.conf drop-in
+#   - Restarts sshd
+#
+# OPT-IN flags (add -e "flag=true"):
+#   apply_crypto_policy   : Fedora/RHEL only — sets crypto policy to FUTURE
+#   update_openssl_config : Debian/Ubuntu — adds MinProtocol and Curves to openssl.cnf
+#   regenerate_self_signed: Regenerates self-signed P-256 certs in /etc/ssl/private/
+#   mitigate_pfsense      : Patches pfSense IPsec + OpenVPN via REST API
+#                           CAUTION: will restart affected VPN tunnels
+#
+# Run audit first to identify gaps:
+#   ansible-playbook -i inv tasks/crypto_audit.yml
+#
+# Usage:
+#   ansible-playbook -i inv tasks/crypto_mitigate.yml
+#   ansible-playbook -i inv tasks/crypto_mitigate.yml --check
+#   ansible-playbook -i inv tasks/crypto_mitigate.yml -e "target_hosts=servers_core apply_crypto_policy=true"
+#   ansible-playbook -i inv tasks/crypto_mitigate.yml -e "mitigate_pfsense=true" --tags pfsense
+
+- name: Crypto Mitigate - SSH hardening (Linux hosts)
+  hosts: "{{ target_hosts | default('all') }}"
+  strategy: free
+  become: true
+  gather_facts: false
+  ignore_unreachable: true
+  tags: [ssh]
+
+  handlers:
+    - name: restart sshd
+      ansible.builtin.systemd:
+        name: "{{ 'sshd' if ansible_os_family == 'RedHat' else 'ssh' }}"
+        state: restarted
+
+  tasks:
+    - name: Check target Python version
+      ansible.builtin.raw: python3 -c "import sys; print(sys.version_info.minor)" 2>/dev/null || echo "0"
+      register: _py_minor
+      changed_when: false
+      failed_when: false
+      become: false
+
+    - name: Skip hosts with Python older than 3.9
+      ansible.builtin.meta: end_host
+      when: (_py_minor.stdout | regex_search('[0-9]+') | default('0') | int) < 9
+
+    - name: Gather OS facts
+      ansible.builtin.setup:
+        gather_subset:
+          - distribution
+          - os_family
+
+    # ── DSA host key: disallowed NOW ─────────────────────────────────────────
+    - name: Check for DSA host key
+      ansible.builtin.stat:
+        path: /etc/ssh/ssh_host_dsa_key
+      register: _dsa_key
+
+    - name: Remove DSA host key (disallowed NOW per NIST)
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/ssh/ssh_host_dsa_key
+        - /etc/ssh/ssh_host_dsa_key.pub
+      when: _dsa_key.stat.exists | default(false)
+      notify: restart sshd
+
+    # ── ECDSA host key: regenerate P-256 to P-521 ───────────────────────────
+    - name: Check ECDSA host key size
+      ansible.builtin.shell: |
+        f="/etc/ssh/ssh_host_ecdsa_key.pub"
+        [ -f "$f" ] || exit 2
+        ssh-keygen -l -f "$f" | awk '{print $1}'
+      register: _ecdsa_bits
+      changed_when: false
+      failed_when: _ecdsa_bits.rc not in [0, 2]
+
+    - name: Regenerate ECDSA host key to P-521 (was P-256)
+      ansible.builtin.shell: |
+        set -e
+        rm -f /etc/ssh/ssh_host_ecdsa_key /etc/ssh/ssh_host_ecdsa_key.pub
+        ssh-keygen -t ecdsa -b 521 -f /etc/ssh/ssh_host_ecdsa_key -N ""
+        chmod 600 /etc/ssh/ssh_host_ecdsa_key
+        chmod 644 /etc/ssh/ssh_host_ecdsa_key.pub
+      when:
+        - _ecdsa_bits.rc == 0
+        - _ecdsa_bits.stdout | trim | int == 256
+      notify: restart sshd
+
+    # ── RSA host key: upgrade < 3072 to 4096 ────────────────────────────────
+    - name: Check RSA host key size
+      ansible.builtin.shell: |
+        f="/etc/ssh/ssh_host_rsa_key.pub"
+        [ -f "$f" ] || exit 2
+        ssh-keygen -l -f "$f" | awk '{print $1}'
+      register: _rsa_bits
+      changed_when: false
+      failed_when: _rsa_bits.rc not in [0, 2]
+
+    - name: Regenerate RSA host key to 4096 bits (was < 3072)
+      ansible.builtin.shell: |
+        set -e
+        rm -f /etc/ssh/ssh_host_rsa_key /etc/ssh/ssh_host_rsa_key.pub
+        ssh-keygen -t rsa -b 4096 -f /etc/ssh/ssh_host_rsa_key -N ""
+        chmod 600 /etc/ssh/ssh_host_rsa_key
+        chmod 644 /etc/ssh/ssh_host_rsa_key.pub
+      when:
+        - _rsa_bits.rc == 0
+        - _rsa_bits.stdout | trim | int < 3072
+      notify: restart sshd
+
+    # ── sshd_config drop-in: restrict algorithms ─────────────────────────────
+    - name: Ensure sshd_config.d directory exists
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d
+        state: directory
+        mode: '0755'
+
+    - name: Deploy sshd crypto hardening drop-in
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/10-crypto-hardening.conf
+        mode: '0644'
+        content: |
+          # NIST SP 800-131A Rev 3 crypto hardening — managed by Ansible
+          # Deployed: {{ now(utc=True).strftime('%Y-%m-%dT%H:%M:%SZ') }}
+          #
+          # Disallowed NOW:   DSA keys, HMAC-SHA1/MD5, DH group14-sha1
+          # Deprecated 2027:  P-256 (nistp256), Ed25519
+          # Acceptable:       P-521, P-384 (through 2028), RSA-4096, FFDH-group18/16
+
+          # Host key types offered to clients (order = preference)
+          # ecdsa-sha2-nistp256 and ssh-ed25519 excluded — deprecated/disallowed
+          HostKeyAlgorithms ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256
+
+          # Key exchange algorithms
+          # Excludes: ecdh-sha2-nistp256 (P-256, deprecated), group14/group1 (disallowed)
+          KexAlgorithms ecdh-sha2-nistp521,diffie-hellman-group18-sha512,diffie-hellman-group16-sha512,diffie-hellman-group-exchange-sha256
+
+          # Public key auth algorithms accepted from clients
+          PubkeyAcceptedAlgorithms ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256
+
+          # Ciphers: AES-256 only (AES-128 acceptable per NIST but excluded for margin)
+          Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes256-ctr
+
+          # MACs: exclude SHA-1 and MD5 (disallowed)
+          MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512,hmac-sha2-256
+
+          # Minimum protocol
+          Protocol 2
+      notify: restart sshd
+
+    - name: Validate sshd config syntax
+      ansible.builtin.shell: sshd -t
+      changed_when: false
+      register: _sshd_test
+      failed_when: _sshd_test.rc != 0
+
+
+- name: Crypto Mitigate - Fedora/RHEL crypto policy (opt-in)
+  hosts: "{{ target_hosts | default('all') }}"
+  strategy: free
+  become: true
+  gather_facts: false
+  ignore_unreachable: true
+  tags: [crypto_policy]
+
+  tasks:
+    - name: Skip if not opted in
+      ansible.builtin.meta: end_host
+      when: not (apply_crypto_policy | default(false) | bool)
+
+    - name: Gather OS facts
+      ansible.builtin.setup:
+        gather_subset: [distribution, os_family]
+
+    - name: Skip non-RedHat hosts
+      ansible.builtin.meta: end_host
+      when: ansible_os_family != 'RedHat'
+
+    - name: Check current crypto policy
+      ansible.builtin.shell: update-crypto-policies --show
+      register: _current_policy
+      changed_when: false
+      failed_when: false
+
+    - name: Apply FUTURE crypto policy
+      ansible.builtin.shell: update-crypto-policies --set FUTURE
+      when:
+        - _current_policy.rc == 0
+        - _current_policy.stdout | trim not in ['FUTURE', 'FIPS', 'FIPS:NO-SHA1']
+      register: _policy_result
+
+    - name: Report policy change
+      ansible.builtin.debug:
+        msg: "Crypto policy changed: {{ _current_policy.stdout | trim }} -> FUTURE"
+      when: _policy_result is changed
+
+
+- name: Crypto Mitigate - Debian/Ubuntu OpenSSL config (opt-in)
+  hosts: "{{ target_hosts | default('all') }}"
+  strategy: free
+  become: true
+  gather_facts: false
+  ignore_unreachable: true
+  tags: [openssl_config]
+
+  tasks:
+    - name: Skip if not opted in
+      ansible.builtin.meta: end_host
+      when: not (update_openssl_config | default(false) | bool)
+
+    - name: Gather OS facts
+      ansible.builtin.setup:
+        gather_subset: [distribution, os_family]
+
+    - name: Skip non-Debian hosts
+      ansible.builtin.meta: end_host
+      when: ansible_os_family != 'Debian'
+
+    - name: Check openssl.cnf for existing ssl_conf block
+      ansible.builtin.shell: grep -c 'ssl_conf\|system_default_sect\|MinProtocol\|Curves' /etc/ssl/openssl.cnf || true
+      register: _openssl_already_configured
+      changed_when: false
+
+    - name: Append crypto hardening block to openssl.cnf
+      ansible.builtin.blockinfile:
+        path: /etc/ssl/openssl.cnf
+        marker: "# {mark} ANSIBLE NIST-2026 CRYPTO HARDENING"
+        block: |
+          [openssl_init]
+          ssl_conf = ssl_sect
+
+          [ssl_sect]
+          system_default = system_default_sect
+
+          [system_default_sect]
+          MinProtocol = TLSv1.2
+          CipherString = ECDHE+AESGCM:DHE+AESGCM:ECDHE+AES256:DHE+AES256
+          Curves = P-521:P-384
+      when: _openssl_already_configured.stdout | int == 0
+
+    - name: Ensure MinProtocol is TLSv1.2 if ssl_conf block already present
+      ansible.builtin.replace:
+        path: /etc/ssl/openssl.cnf
+        regexp: '^(MinProtocol\s*=\s*).*'
+        replace: '\1TLSv1.2'
+      when: _openssl_already_configured.stdout | int > 0
+
+    - name: Ensure Curves excludes P-256 if ssl_conf block already present
+      ansible.builtin.replace:
+        path: /etc/ssl/openssl.cnf
+        regexp: '^(Curves\s*=\s*).*'
+        replace: '\1P-521:P-384'
+      when: _openssl_already_configured.stdout | int > 0
+
+
+- name: Crypto Mitigate - Regenerate self-signed P-256 certs (opt-in)
+  hosts: "{{ target_hosts | default('all') }}"
+  strategy: free
+  become: true
+  gather_facts: false
+  ignore_unreachable: true
+  tags: [certs]
+
+  tasks:
+    - name: Skip if not opted in
+      ansible.builtin.meta: end_host
+      when: not (regenerate_self_signed | default(false) | bool)
+
+    - name: Find self-signed P-256 certs in /etc/ssl/private
+      ansible.builtin.shell: |
+        set -o pipefail
+        for f in /etc/ssl/private/*.crt /etc/ssl/private/*.pem; do
+          [ -f "$f" ] || continue
+          info=$(openssl x509 -in "$f" -noout -text 2>/dev/null) || continue
+          subject=$(openssl x509 -in "$f" -noout -subject 2>/dev/null | sed 's/subject=//')
+          issuer=$(openssl x509 -in "$f" -noout -issuer 2>/dev/null | sed 's/issuer=//')
+          [ "$subject" != "$issuer" ] && continue  # skip CA-signed
+          curve=$(echo "$info" | grep -E "ASN1 OID|NIST Curve" | head -1 | awk -F: '{print $2}' | xargs)
+          keysize=$(echo "$info" | grep "Public-Key:" | head -1 | grep -oP '\d+')
+          if echo "$curve" | grep -qE "prime256v1|P-256|secp256r1|secp224r1" || \
+             (echo "$info" | grep -q "id-ecPublicKey" && [ "${keysize:-0}" -le 256 ]); then
+            echo "$f"
+          fi
+        done
+      register: _p256_self_signed
+      changed_when: false
+      failed_when: false
+
+    - name: Regenerate self-signed P-256 certs to P-384
+      ansible.builtin.shell: |
+        set -e
+        f="{{ item }}"
+        base="${f%.*}"
+        keyfile="${base}.key"
+
+        # Backup originals
+        cp -p "$f" "${f}.bak.$(date +%Y%m%d)"
+        [ -f "$keyfile" ] && cp -p "$keyfile" "${keyfile}.bak.$(date +%Y%m%d)"
+
+        # Extract existing subject for re-use
+        subj=$(openssl x509 -in "$f" -noout -subject 2>/dev/null \
+               | sed 's/subject=//' | sed 's/,\s*/\//g; s/^/\//')
+        days=$(openssl x509 -in "$f" -noout -enddate 2>/dev/null \
+               | cut -d= -f2 | xargs -I{} python3 -c \
+               "from datetime import datetime; print(max(365,(datetime.strptime('{}','%b %d %H:%M:%S %Y %Z')-datetime.utcnow()).days))" 2>/dev/null || echo 365)
+
+        # Generate new P-384 key and self-signed cert
+        openssl ecparam -name secp384r1 -genkey -noout -out "$keyfile"
+        openssl req -new -x509 -key "$keyfile" -sha384 -days "$days" -out "$f" -subj "$subj"
+        chmod 600 "$keyfile"
+        chmod 644 "$f"
+      loop: "{{ _p256_self_signed.stdout_lines | default([]) }}"
+      when: _p256_self_signed.stdout_lines | default([]) | length > 0
+      register: _regen_result
+
+    - name: Report regenerated certs
+      ansible.builtin.debug:
+        msg: "Regenerated {{ _p256_self_signed.stdout_lines | default([]) | length }} self-signed P-256 cert(s) to P-384. Originals backed up with .bak.YYYYMMDD suffix. Restart dependent services manually."
+      when: _p256_self_signed.stdout_lines | default([]) | length > 0
+
+
+- name: Crypto Mitigate - pfSense IPsec + OpenVPN (opt-in, CAUTION: restarts tunnels)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [pfsense]
+
+  tasks:
+    - name: Skip if not opted in
+      ansible.builtin.meta: end_play
+      when: not (mitigate_pfsense | default(false) | bool)
+
+    # ── IPsec Phase 1: patch disallowed/deprecated DH groups ─────────────────
+    - name: Fetch current IPsec Phase 1 entries
+      ansible.builtin.uri:
+        url: "{{ pfsense_host }}/api/v2/vpn/ipsec/phase1"
+        method: GET
+        headers:
+          x-api-key: "{{ pfsense_api_secret }}"
+        validate_certs: false
+        timeout: 15
+        status_code: [200]
+      register: _pfs_p1_current
+
+    - name: Patch Phase 1 entries with disallowed DH groups
+      ansible.builtin.uri:
+        url: "{{ pfsense_host }}/api/v2/vpn/ipsec/phase1"
+        method: PATCH
+        headers:
+          x-api-key: "{{ pfsense_api_secret }}"
+          Content-Type: application/json
+        body_format: json
+        body:
+          id: "{{ item.id }}"
+          dhgroup: 20
+        validate_certs: false
+        timeout: 30
+        status_code: [200]
+      loop: "{{ _pfs_p1_current.json.data | default([]) }}"
+      when:
+        - _pfs_p1_current.json is defined
+        - (item.dhgroup | string) in ['1', '2', '5', '19', '22', '23', '24']
+      register: _p1_patch_results
+
+    - name: Report Phase 1 patches
+      ansible.builtin.debug:
+        msg: "Patched Phase 1 ID {{ item.item.id }} ({{ item.item.descr | default('unnamed') }}): DH group {{ item.item.dhgroup }} -> 20 (P-384)"
+      loop: "{{ _p1_patch_results.results | default([]) }}"
+      when:
+        - _p1_patch_results.results is defined
+        - item is changed
+
+    # ── IPsec Phase 2: patch disallowed/deprecated PFS groups ────────────────
+    - name: Fetch current IPsec Phase 2 entries
+      ansible.builtin.uri:
+        url: "{{ pfsense_host }}/api/v2/vpn/ipsec/phase2"
+        method: GET
+        headers:
+          x-api-key: "{{ pfsense_api_secret }}"
+        validate_certs: false
+        timeout: 15
+        status_code: [200]
+      register: _pfs_p2_current
+
+    - name: Patch Phase 2 entries with disallowed PFS groups
+      ansible.builtin.uri:
+        url: "{{ pfsense_host }}/api/v2/vpn/ipsec/phase2"
+        method: PATCH
+        headers:
+          x-api-key: "{{ pfsense_api_secret }}"
+          Content-Type: application/json
+        body_format: json
+        body:
+          id: "{{ item.id }}"
+          pfsgroup: 20
+        validate_certs: false
+        timeout: 30
+        status_code: [200]
+      loop: "{{ _pfs_p2_current.json.data | default([]) }}"
+      when:
+        - _pfs_p2_current.json is defined
+        - (item.pfsgroup | string) in ['1', '2', '5', '19', '22', '23', '24']
+      register: _p2_patch_results
+
+    # ── Apply IPsec changes ───────────────────────────────────────────────────
+    - name: Apply IPsec configuration changes
+      ansible.builtin.uri:
+        url: "{{ pfsense_host }}/api/v2/vpn/ipsec/apply"
+        method: POST
+        headers:
+          x-api-key: "{{ pfsense_api_secret }}"
+          Content-Type: application/json
+        validate_certs: false
+        timeout: 60
+        status_code: [200]
+      when: >-
+        (_p1_patch_results.results | default([]) | selectattr('changed', 'true') | list | length > 0) or
+        (_p2_patch_results.results | default([]) | selectattr('changed', 'true') | list | length > 0)
+
+    # ── OpenVPN: patch P-256 curves ───────────────────────────────────────────
+    - name: Fetch current OpenVPN server entries
+      ansible.builtin.uri:
+        url: "{{ pfsense_host }}/api/v2/vpn/openvpn/server"
+        method: GET
+        headers:
+          x-api-key: "{{ pfsense_api_secret }}"
+        validate_certs: false
+        timeout: 15
+        status_code: [200]
+      register: _pfs_ovpn_current
+
+    - name: Patch OpenVPN servers with P-256 ECDH curve
+      ansible.builtin.uri:
+        url: "{{ pfsense_host }}/api/v2/vpn/openvpn/server"
+        method: PATCH
+        headers:
+          x-api-key: "{{ pfsense_api_secret }}"
+          Content-Type: application/json
+        body_format: json
+        body:
+          id: "{{ item.vpnid | default(item.id) }}"
+          ecdh_curve: "secp384r1"
+        validate_certs: false
+        timeout: 30
+        status_code: [200]
+      loop: "{{ _pfs_ovpn_current.json.data | default([]) }}"
+      when:
+        - _pfs_ovpn_current.json is defined
+        - item.ecdh_curve | default('') in ['prime256v1', 'secp256r1', 'P-256', 'secp224r1', 'P-224']
+      register: _ovpn_patch_results
+
+    - name: Report pfSense mitigation summary
+      ansible.builtin.debug:
+        msg: |
+          pfSense Mitigation Summary
+          ==========================
+          Phase 1 patched : {{ (_p1_patch_results.results | default([]) | selectattr('changed','true') | list) | length }} entries (DH group -> 20/P-384)
+          Phase 2 patched : {{ (_p2_patch_results.results | default([]) | selectattr('changed','true') | list) | length }} entries (PFS group -> 20/P-384)
+          OpenVPN patched : {{ (_ovpn_patch_results.results | default([]) | selectattr('changed','true') | list) | length }} servers (curve -> secp384r1)
+          CAUTION: IPsec tunnels will renegotiate. Verify connectivity after run.
+
+
+- name: Crypto Mitigate - Final Summary
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  run_once: true
+  tags: [always]
+
+  tasks:
+    - name: Print post-mitigation guidance
+      ansible.builtin.debug:
+        msg: |
+          ┌───────────────────────────────────────────────────────────────┐
+          │  CRYPTO MITIGATION COMPLETE — MANUAL STEPS REQUIRED           │
+          ├───────────────────────────────────────────────────────────────┤
+          │  SSH host keys  : Updated. Clients will see new fingerprints   │
+          │                   and need known_hosts updated on next connect  │
+          │                                                                 │
+          │  CA-signed certs: NOT automated — submit new CSRs for P-384    │
+          │                   or RSA-3072 certs to your CA before Mar 2027  │
+          │                                                                 │
+          │  OPNsense       : Manual — configure via UI or API:             │
+          │    VPN > IPsec  : DH/PFS group -> 20 (P-384) or 21 (P-521)     │
+          │    VPN > OpenVPN: curve -> secp384r1                            │
+          │    System > Cert: regenerate admin cert with secp384r1/RSA-3072  │
+          │                                                                 │
+          │  User SSH keys  : Audit authorized_keys files — Ed25519 and     │
+          │                   P-256 ECDSA client keys deprecated Dec 2027.   │
+          │                   Users must regenerate their own key pairs.     │
+          │                                                                 │
+          │  Let's Encrypt  : If using acme-client/certbot with EC keys,    │
+          │                   switch to --key-type EC --elliptic-curve P-384 │
+          │                   or --key-type RSA --rsa-key-size 3072          │
+          │                                                                 │
+          │  Re-run audit to verify:                                        │
+          │    ansible-playbook -i inv tasks/crypto_audit.yml               │
+          └───────────────────────────────────────────────────────────────┘

@@ -1,0 +1,520 @@
+---
+# Read-only: audits hosts for deprecated/disallowed cryptographic algorithms per
+# NIST SP 800-131A Rev 3 and NSA/CISA/NIST joint advisory (December 30, 2026).
+#
+# Checks:
+#   - SSH host key algorithms and bit sizes
+#   - sshd effective KexAlgorithms, HostKeyAlgorithms, MACs
+#   - TLS certificate curves, key sizes, signature hashes
+#   - OpenSSL configuration and system crypto policy
+#   - pfSense IPsec DH groups and OpenVPN curves (via REST API)
+#
+# Severity mapping:
+#   critical : disallowed NOW (DSA, IKE groups 22/23/24, SHA-1 signing, RSA<2048, P-192)
+#   high     : deprecated now, disallowed Dec 31 2027 (P-256, P-224, Ed25519)
+#   medium   : acceptable through Dec 31 2028, then deprecated (P-384, P-521, RSA-2048+)
+#
+# Usage:
+#   ansible-playbook -i inv tasks/crypto_audit.yml
+#   ansible-playbook -i inv tasks/crypto_audit.yml -e "target_hosts=servers_core"
+
+- name: Crypto Audit - SSH and certificates (Linux hosts)
+  hosts: "{{ target_hosts | default('all') }}"
+  strategy: free
+  become: true
+  gather_facts: false
+  ignore_unreachable: true
+
+  tasks:
+    - name: Check target Python version
+      ansible.builtin.raw: python3 -c "import sys; print(sys.version_info.minor)" 2>/dev/null || echo "0"
+      register: _py_minor
+      changed_when: false
+      failed_when: false
+      become: false
+
+    - name: Skip hosts with Python older than 3.9
+      ansible.builtin.meta: end_host
+      when: (_py_minor.stdout | regex_search('[0-9]+') | default('0') | int) < 9
+
+    - name: Gather OS facts
+      ansible.builtin.setup:
+        gather_subset:
+          - distribution
+          - os_family
+
+    - name: Write crypto audit script
+      ansible.builtin.copy:
+        dest: /tmp/.crypto_audit.py
+        mode: '0700'
+        content: |
+          #!/usr/bin/env python3 -I
+          import subprocess, json, re, os, glob
+
+          WEAK_CURVES  = {'prime256v1', 'P-256', 'secp256r1', 'P-224', 'secp224r1',
+                          'P-192', 'secp192r1', 'prime192v1'}
+          DEPRECATED_CURVES = {'P-384', 'secp384r1', 'P-521', 'secp521r1'}
+          WEAK_KEX    = {'ecdh-sha2-nistp256', 'ecdh-sha2-nistp384',
+                         'diffie-hellman-group14-sha1', 'diffie-hellman-group1-sha1',
+                         'diffie-hellman-group-exchange-sha1'}
+          WARN_KEX    = {'ecdh-sha2-nistp384'}  # deprecated not yet disallowed
+          WEAK_HKA    = {'ecdsa-sha2-nistp256', 'ssh-ed25519'}
+          WEAK_MAC    = {'hmac-sha1', 'hmac-md5', 'hmac-sha1-96', 'hmac-md5-96',
+                         'umac-64@openssh.com', 'umac-64-etm@openssh.com'}
+
+          findings = []
+
+          def sev(label):
+              if label in ('critical',): return 'critical'
+              if label in ('high',): return 'high'
+              if label in ('medium',): return 'medium'
+              return 'info'
+
+          # ── SSH host keys ─────────────────────────────────────────────────────
+          ssh_keys = []
+          for kfile in sorted(glob.glob('/etc/ssh/ssh_host_*_key.pub')):
+              r = subprocess.run(['ssh-keygen', '-l', '-f', kfile],
+                                 capture_output=True, text=True)
+              if r.returncode != 0:
+                  continue
+              parts = r.stdout.split()
+              bits  = int(parts[0]) if parts else 0
+              algo  = parts[-1].strip('()') if len(parts) >= 4 else 'unknown'
+              ssh_keys.append({'file': kfile, 'bits': bits, 'algo': algo})
+
+              if algo in ('ECDSA',) and bits == 256:
+                  findings.append({'type': 'ssh_host_key', 'severity': 'high',
+                      'item': kfile,
+                      'detail': 'P-256 ECDSA host key (256-bit) — deprecated now, disallowed Dec 2027',
+                      'fix': 'ssh-keygen -t ecdsa -b 521 -f /etc/ssh/ssh_host_ecdsa_key -N "" (regenerates in place)'})
+              elif algo in ('ED25519',):
+                  findings.append({'type': 'ssh_host_key', 'severity': 'high',
+                      'item': kfile,
+                      'detail': 'Ed25519 host key — deprecated now, disallowed Dec 2027',
+                      'fix': 'Add ECDSA-521 or RSA-4096 host key; remove Ed25519 before Dec 2027'})
+              elif algo in ('DSA',):
+                  findings.append({'type': 'ssh_host_key', 'severity': 'critical',
+                      'item': kfile,
+                      'detail': 'DSA host key — disallowed NOW per NIST',
+                      'fix': 'rm /etc/ssh/ssh_host_dsa_key*'})
+              elif algo in ('RSA',) and bits < 2048:
+                  findings.append({'type': 'ssh_host_key', 'severity': 'critical',
+                      'item': kfile,
+                      'detail': f'RSA host key {bits}-bit — disallowed (minimum 2048)',
+                      'fix': 'ssh-keygen -t rsa -b 4096 -f /etc/ssh/ssh_host_rsa_key -N ""'})
+              elif algo in ('RSA',) and bits < 3072:
+                  findings.append({'type': 'ssh_host_key', 'severity': 'medium',
+                      'item': kfile,
+                      'detail': f'RSA host key {bits}-bit — acceptable through Dec 2028, upgrade to 4096 recommended',
+                      'fix': 'ssh-keygen -t rsa -b 4096 -f /etc/ssh/ssh_host_rsa_key -N ""'})
+
+          # ── sshd effective configuration ──────────────────────────────────────
+          sshd_data = {'kex': [], 'hka': [], 'macs': []}
+          r = subprocess.run(['sshd', '-T'], capture_output=True, text=True)
+          if r.returncode == 0:
+              for line in r.stdout.splitlines():
+                  lower = line.lower()
+                  if lower.startswith('kexalgorithms '):
+                      sshd_data['kex'] = line.split(None, 1)[1].split(',')
+                  elif lower.startswith('hostkeyalgorithms '):
+                      sshd_data['hka'] = line.split(None, 1)[1].split(',')
+                  elif lower.startswith('macs '):
+                      sshd_data['macs'] = line.split(None, 1)[1].split(',')
+
+              for algo in sshd_data['kex']:
+                  a = algo.strip()
+                  if a in WEAK_KEX and a not in WARN_KEX:
+                      findings.append({'type': 'sshd_kex', 'severity': 'critical',
+                          'item': a, 'detail': f'Disallowed KexAlgorithm in effective sshd config: {a}',
+                          'fix': 'Remove from KexAlgorithms in sshd_config.d drop-in'})
+                  elif a in WARN_KEX:
+                      findings.append({'type': 'sshd_kex', 'severity': 'high',
+                          'item': a, 'detail': f'Deprecated KexAlgorithm {a} (ecdh-sha2-nistp384 deprecated now)',
+                          'fix': 'Replace with ecdh-sha2-nistp521 or diffie-hellman-group18-sha512'})
+
+              for algo in sshd_data['hka']:
+                  a = algo.strip()
+                  if a in WEAK_HKA:
+                      sev_label = 'high'
+                      findings.append({'type': 'sshd_hka', 'severity': sev_label,
+                          'item': a, 'detail': f'Deprecated HostKeyAlgorithm {a} offered by sshd',
+                          'fix': 'Restrict HostKeyAlgorithms to ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256'})
+
+              for algo in sshd_data['macs']:
+                  a = algo.strip()
+                  if a in WEAK_MAC:
+                      findings.append({'type': 'sshd_mac', 'severity': 'critical',
+                          'item': a, 'detail': f'Disallowed MAC algorithm {a}',
+                          'fix': 'Remove SHA-1/MD5 MACs from sshd_config'})
+
+          # ── TLS certificates ──────────────────────────────────────────────────
+          cert_paths = []
+          search_dirs = [
+              '/etc/ssl/private', '/etc/ssl/certs',
+              '/etc/nginx', '/etc/apache2', '/etc/haproxy',
+              '/etc/letsencrypt/live', '/usr/local/etc/ssl',
+          ]
+          for d in search_dirs:
+              for ext in ('*.crt', '*.pem', '*.cer'):
+                  cert_paths.extend(glob.glob(os.path.join(d, '**', ext), recursive=True))
+          cert_paths = list(set(cert_paths))
+
+          for cpath in cert_paths:
+              r = subprocess.run(
+                  ['openssl', 'x509', '-in', cpath, '-noout', '-text', '-subject', '-issuer', '-enddate'],
+                  capture_output=True, text=True)
+              if r.returncode != 0:
+                  continue
+              text = r.stdout
+
+              algo_m    = re.search(r'Public Key Algorithm:\s*(\S+)', text)
+              curve_m   = re.search(r'(?:ASN1 OID|NIST Curve):\s*(\S+)', text)
+              keysize_m = re.search(r'Public-Key:\s*\((\d+)', text)
+              sigalgo_m = re.search(r'Signature Algorithm:\s*(\S+)', text)
+              subject_m = re.search(r'subject=(.+)', text)
+              expiry_m  = re.search(r'notAfter=(.+)', text)
+
+              algo    = algo_m.group(1)    if algo_m    else ''
+              curve   = curve_m.group(1)  if curve_m   else ''
+              keysize = int(keysize_m.group(1)) if keysize_m else 0
+              sigalgo = sigalgo_m.group(1) if sigalgo_m else ''
+              subject = subject_m.group(1).strip() if subject_m else cpath
+              expiry  = expiry_m.group(1).strip()  if expiry_m  else 'unknown'
+
+              if curve in WEAK_CURVES or (algo == 'id-ecPublicKey' and keysize <= 256):
+                  sev_label = 'critical' if curve in ('P-192', 'secp192r1', 'prime192v1') else 'high'
+                  findings.append({'type': 'certificate', 'severity': sev_label,
+                      'item': cpath, 'subject': subject, 'expiry': expiry,
+                      'detail': f'Certificate uses deprecated curve {curve or keysize}-bit EC (disallowed Dec 2027)',
+                      'fix': 'Reissue with secp384r1 (P-384) or RSA-3072+'})
+              elif curve in DEPRECATED_CURVES:
+                  findings.append({'type': 'certificate', 'severity': 'medium',
+                      'item': cpath, 'subject': subject, 'expiry': expiry,
+                      'detail': f'Certificate uses {curve} — acceptable through Dec 2028, then deprecated',
+                      'fix': 'Plan migration to ML-DSA or larger EC before Dec 2028'})
+              if 'sha1' in sigalgo.lower():
+                  findings.append({'type': 'certificate', 'severity': 'critical',
+                      'item': cpath, 'subject': subject, 'expiry': expiry,
+                      'detail': f'Certificate signed with SHA-1 ({sigalgo}) — disallowed for signing NOW',
+                      'fix': 'Reissue with SHA-384 or SHA-256 signature'})
+              if algo == 'rsaEncryption' and 0 < keysize < 2048:
+                  findings.append({'type': 'certificate', 'severity': 'critical',
+                      'item': cpath, 'subject': subject, 'expiry': expiry,
+                      'detail': f'RSA certificate {keysize}-bit — disallowed (minimum 2048)',
+                      'fix': 'Reissue with RSA-3072 or larger'})
+
+          # ── OpenSSL / crypto-policy ───────────────────────────────────────────
+          openssl_ver = subprocess.run(['openssl', 'version'], capture_output=True, text=True).stdout.strip()
+
+          crypto_policy = None
+          r = subprocess.run(['update-crypto-policies', '--show'], capture_output=True, text=True)
+          if r.returncode == 0:
+              crypto_policy = r.stdout.strip()
+              if crypto_policy not in ('FUTURE', 'FIPS', 'FIPS:NO-SHA1'):
+                  findings.append({'type': 'crypto_policy', 'severity': 'high',
+                      'item': crypto_policy,
+                      'detail': f'System crypto policy is {crypto_policy!r} — does not exclude P-256/Ed25519/SHA-1',
+                      'fix': 'update-crypto-policies --set FUTURE'})
+
+          openssl_curves = None
+          for cfg in ('/etc/ssl/openssl.cnf', '/etc/pki/tls/openssl.cnf'):
+              if os.path.exists(cfg):
+                  with open(cfg) as fh:
+                      content = fh.read()
+                  m = re.search(r'Curves\s*=\s*(.+)', content)
+                  if m:
+                      openssl_curves = m.group(1).strip()
+                      if 'P-256' in openssl_curves or 'prime256v1' in openssl_curves:
+                          findings.append({'type': 'openssl_config', 'severity': 'high',
+                              'item': cfg,
+                              'detail': f'openssl.cnf Curves includes P-256: {openssl_curves}',
+                              'fix': 'Set Curves = P-384:P-521 in openssl.cnf'})
+                  break
+
+          result = {
+              'ssh_keys': ssh_keys,
+              'sshd_algos': sshd_data,
+              'openssl_version': openssl_ver,
+              'crypto_policy': crypto_policy,
+              'openssl_curves': openssl_curves,
+              'findings': findings,
+              'finding_count': len(findings),
+              'critical_count': sum(1 for f in findings if f['severity'] == 'critical'),
+              'high_count':     sum(1 for f in findings if f['severity'] == 'high'),
+              'medium_count':   sum(1 for f in findings if f['severity'] == 'medium'),
+          }
+          print('__CRYPTOJSON__' + json.dumps(result) + '__CRYPTOJSON__')
+
+    - name: Run crypto audit script
+      ansible.builtin.shell: python3 -I /tmp/.crypto_audit.py
+      register: _audit_raw
+      changed_when: false
+      failed_when: false
+
+    - name: Parse audit JSON
+      ansible.builtin.set_fact:
+        _audit_json: >-
+          {{
+            _audit_raw.stdout
+            | regex_search('__CRYPTOJSON__(.+)__CRYPTOJSON__', '\1')
+            | first
+            | from_json
+          }}
+      when: "'__CRYPTOJSON__' in (_audit_raw.stdout | default(''))"
+
+    - name: Store host audit result
+      ansible.builtin.set_fact:
+        crypto_audit_result:
+          hostname: "{{ inventory_hostname }}"
+          os_family: "{{ ansible_os_family | default('unknown') }}"
+          distribution: "{{ ansible_distribution | default('unknown') ~ ' ' ~ (ansible_distribution_version | default('')) }}"
+          findings: "{{ _audit_json.findings | default([]) }}"
+          finding_count: "{{ _audit_json.finding_count | default(0) }}"
+          critical_count: "{{ _audit_json.critical_count | default(0) }}"
+          high_count: "{{ _audit_json.high_count | default(0) }}"
+          medium_count: "{{ _audit_json.medium_count | default(0) }}"
+          ssh_keys: "{{ _audit_json.ssh_keys | default([]) }}"
+          sshd_algos: "{{ _audit_json.sshd_algos | default({}) }}"
+          openssl_version: "{{ _audit_json.openssl_version | default('unknown') }}"
+          crypto_policy: "{{ _audit_json.crypto_policy | default(null) }}"
+          openssl_curves: "{{ _audit_json.openssl_curves | default(null) }}"
+      when: _audit_json is defined
+
+    - name: Cleanup audit script
+      ansible.builtin.file:
+        path: /tmp/.crypto_audit.py
+        state: absent
+      changed_when: false
+      failed_when: false
+
+- name: Crypto Audit - pfSense via REST API
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  tasks:
+    - name: Query pfSense IPsec Phase 1
+      ansible.builtin.uri:
+        url: "{{ pfsense_host }}/api/v2/vpn/ipsec/phase1"
+        method: GET
+        headers:
+          x-api-key: "{{ pfsense_api_secret }}"
+        validate_certs: false
+        timeout: 15
+        status_code: [200]
+      register: _pfs_p1
+      failed_when: false
+      when: pfsense_host is defined
+
+    - name: Query pfSense IPsec Phase 2
+      ansible.builtin.uri:
+        url: "{{ pfsense_host }}/api/v2/vpn/ipsec/phase2"
+        method: GET
+        headers:
+          x-api-key: "{{ pfsense_api_secret }}"
+        validate_certs: false
+        timeout: 15
+        status_code: [200]
+      register: _pfs_p2
+      failed_when: false
+      when: pfsense_host is defined
+
+    - name: Query pfSense OpenVPN servers
+      ansible.builtin.uri:
+        url: "{{ pfsense_host }}/api/v2/vpn/openvpn/server"
+        method: GET
+        headers:
+          x-api-key: "{{ pfsense_api_secret }}"
+        validate_certs: false
+        timeout: 15
+        status_code: [200]
+      register: _pfs_ovpn
+      failed_when: false
+      when: pfsense_host is defined
+
+    # DH group severity:
+    #   critical  : 1,2,5 (old MODP ≤1024), 22,23,24 (MODP+EC deprecated groups)
+    #   high      : 19 (P-256, disallowed Dec 2027)
+    #   medium    : 14 (MODP-2048, acceptable through Dec 2028)
+    #   ok        : 16,18,20,21,28,29,30,31
+    - name: Evaluate IPsec Phase 1 DH groups
+      ansible.builtin.set_fact:
+        _pfs_p1_findings: >-
+          {{
+            _pfs_p1_findings | default([]) + [{
+              'id':      item.id | default('?'),
+              'descr':   item.descr | default('unnamed'),
+              'iketype': item.iketype | default('unknown'),
+              'dhgroup': item.dhgroup | default('?') | string,
+              'severity': (
+                'critical' if (item.dhgroup | string) in ['1','2','5','22','23','24']
+                else ('high' if (item.dhgroup | string) == '19'
+                else ('medium' if (item.dhgroup | string) == '14'
+                else 'ok'))
+              ),
+              'detail': (
+                'DH group ' ~ (item.dhgroup | string) ~ ' is disallowed NOW (NIST Dec 2026)'
+                if (item.dhgroup | string) in ['1','2','5','22','23','24']
+                else ('P-256 group 19 — deprecated, disallowed Dec 2027'
+                if (item.dhgroup | string) == '19'
+                else ('MODP-2048 group 14 — acceptable through Dec 2028'
+                if (item.dhgroup | string) == '14'
+                else 'acceptable'))
+              ),
+              'fix': (
+                'Change DH group to 20 (P-384), 21 (P-521), or 16 (MODP-4096)'
+                if (item.dhgroup | string) in ['1','2','5','19','22','23','24']
+                else 'Plan migration before Dec 2028'
+              )
+            }]
+          }}
+      loop: "{{ _pfs_p1.json.data | default([]) }}"
+      when: _pfs_p1.json is defined
+
+    - name: Evaluate IPsec Phase 2 PFS groups
+      ansible.builtin.set_fact:
+        _pfs_p2_findings: >-
+          {{
+            _pfs_p2_findings | default([]) + [{
+              'id':      item.id | default('?'),
+              'descr':   item.descr | default('unnamed'),
+              'pfsgroup': item.pfsgroup | default('0') | string,
+              'severity': (
+                'critical' if (item.pfsgroup | string) in ['1','2','5','22','23','24']
+                else ('high' if (item.pfsgroup | string) == '19'
+                else ('medium' if (item.pfsgroup | string) == '14'
+                else 'ok'))
+              ),
+              'detail': (
+                'PFS group ' ~ (item.pfsgroup | string) ~ ' is disallowed NOW'
+                if (item.pfsgroup | string) in ['1','2','5','22','23','24']
+                else ('P-256 PFS group 19 — deprecated, disallowed Dec 2027'
+                if (item.pfsgroup | string) == '19'
+                else ('MODP-2048 PFS group 14 — acceptable through Dec 2028'
+                if (item.pfsgroup | string) == '14'
+                else 'acceptable'))
+              ),
+              'fix': 'Change PFS group to 20 (P-384), 21 (P-521), or 16 (MODP-4096)'
+            }]
+          }}
+      loop: "{{ _pfs_p2.json.data | default([]) }}"
+      when: _pfs_p2.json is defined
+
+    - name: Evaluate OpenVPN ECDH curves
+      ansible.builtin.set_fact:
+        _pfs_ovpn_findings: >-
+          {{
+            _pfs_ovpn_findings | default([]) + [{
+              'vpnid':    item.vpnid | default('?') | string,
+              'descr':    item.description | default('unnamed'),
+              'curve':    item.ecdh_curve | default('none'),
+              'tls_min':  item.tls_version_min | default('unknown'),
+              'severity': (
+                'high' if item.ecdh_curve | default('') in ['prime256v1','secp256r1','P-256','secp224r1','P-224']
+                else ('medium' if item.ecdh_curve | default('') in ['secp384r1','P-384']
+                else 'ok')
+              ),
+              'detail': (
+                'P-256 ECDH curve — deprecated, disallowed Dec 2027'
+                if item.ecdh_curve | default('') in ['prime256v1','secp256r1','P-256']
+                else ('P-384 curve — acceptable through Dec 2028'
+                if item.ecdh_curve | default('') in ['secp384r1','P-384']
+                else 'acceptable or no curve set')
+              ),
+              'fix': 'Change ECDH curve to secp384r1 or secp521r1'
+            }]
+          }}
+      loop: "{{ _pfs_ovpn.json.data | default([]) }}"
+      when: _pfs_ovpn.json is defined
+
+    - name: Store pfSense audit result
+      ansible.builtin.set_fact:
+        pfsense_audit_result:
+          reachable: "{{ (_pfs_p1.status | default(0)) == 200 }}"
+          ipsec_phase1: "{{ _pfs_p1_findings | default([]) }}"
+          ipsec_phase2: "{{ _pfs_p2_findings | default([]) }}"
+          openvpn: "{{ _pfs_ovpn_findings | default([]) }}"
+          critical_count: >-
+            {{
+              ((_pfs_p1_findings | default([]) | selectattr('severity','eq','critical') | list) +
+               (_pfs_p2_findings | default([]) | selectattr('severity','eq','critical') | list) +
+               (_pfs_ovpn_findings | default([]) | selectattr('severity','eq','critical') | list)) | length
+            }}
+          high_count: >-
+            {{
+              ((_pfs_p1_findings | default([]) | selectattr('severity','eq','high') | list) +
+               (_pfs_p2_findings | default([]) | selectattr('severity','eq','high') | list) +
+               (_pfs_ovpn_findings | default([]) | selectattr('severity','eq','high') | list)) | length
+            }}
+
+- name: Crypto Audit - Compile Report
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  run_once: true
+
+  tasks:
+    - name: Collect host results
+      ansible.builtin.set_fact:
+        _host_results: >-
+          {{
+            _host_results | default([]) + [hostvars[item].crypto_audit_result]
+          }}
+      loop: "{{ groups['all'] }}"
+      when: hostvars[item].crypto_audit_result is defined
+
+    - name: Ensure report output directory exists
+      ansible.builtin.file:
+        path: "{{ inventory_dir }}/web/data"
+        state: directory
+        mode: '0755'
+
+    - name: Write crypto audit report JSON
+      ansible.builtin.copy:
+        content: "{{ _report | to_nice_json }}\n"
+        dest: "{{ inventory_dir }}/web/data/crypto_audit_report.json"
+      vars:
+        _hosts: "{{ _host_results | default([]) }}"
+        _pfsense: "{{ pfsense_audit_result | default({}) }}"
+        _total_findings: >-
+          {{
+            (_hosts | map(attribute='finding_count') | map('int') | sum) +
+            ((_pfsense.critical_count | default(0) | int) + (_pfsense.high_count | default(0) | int))
+          }}
+        _report:
+          generated_at: "{{ now(utc=True).isoformat() }}"
+          nist_reference: "NIST SP 800-131A Rev 3 + NSA/CISA/NIST joint advisory Dec 30 2026"
+          deadlines:
+            disallowed_now: "P-192, DSA, IKE groups 22/23/24, SHA-1 signing, RSA<2048"
+            disallowed_dec_2027: "P-256, P-224, Ed25519"
+            deprecated_dec_2028: "P-384, P-521, RSA-2048+, safe-prime FFDH-2048+"
+            disallowed_dec_2032: "all quantum-vulnerable public-key algorithms"
+          summary:
+            hosts_checked: "{{ _hosts | length }}"
+            hosts_with_findings: "{{ _hosts | selectattr('finding_count', 'gt', 0) | list | length }}"
+            total_findings: "{{ _total_findings | int }}"
+            critical: "{{ _hosts | map(attribute='critical_count') | map('int') | sum }}"
+            high: "{{ _hosts | map(attribute='high_count') | map('int') | sum }}"
+            medium: "{{ _hosts | map(attribute='medium_count') | map('int') | sum }}"
+          hosts: "{{ _hosts }}"
+          pfsense: "{{ _pfsense }}"
+
+    - name: Print audit summary
+      ansible.builtin.debug:
+        msg: |
+          ┌─────────────────────────────────────────────────────┐
+          │             CRYPTO AUDIT SUMMARY                     │
+          │  NIST SP 800-131A Rev 3 / NSA-CISA Dec 30 2026      │
+          ├─────────────────────────────────────────────────────┤
+          │  Hosts checked   : {{ '%3d' | format((_host_results | default([])) | length) }}                              │
+          │  Hosts w/findings: {{ '%3d' | format((_host_results | default([]) | selectattr('finding_count','gt',0) | list) | length) }}                              │
+          │  CRITICAL        : {{ '%3d' | format((_host_results | default([]) | map(attribute='critical_count') | map('int') | sum)) }}  (disallowed NOW)             │
+          │  HIGH            : {{ '%3d' | format((_host_results | default([]) | map(attribute='high_count') | map('int') | sum)) }}  (disallowed Dec 2027)            │
+          │  MEDIUM          : {{ '%3d' | format((_host_results | default([]) | map(attribute='medium_count') | map('int') | sum)) }}  (deprecated, plan migration)   │
+          ├─────────────────────────────────────────────────────┤
+          │  pfSense reachable: {{ 'yes' if (pfsense_audit_result | default({}) ).reachable | default(false) else 'no ' }}                              │
+          │  pfSense CRITICAL : {{ '%3d' | format((pfsense_audit_result | default({}) ).critical_count | default(0) | int) }}                              │
+          │  pfSense HIGH     : {{ '%3d' | format((pfsense_audit_result | default({}) ).high_count | default(0) | int) }}                              │
+          ├─────────────────────────────────────────────────────┤
+          │  Report: web/data/crypto_audit_report.json           │
+          └─────────────────────────────────────────────────────┘

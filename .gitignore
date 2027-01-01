@@ -1,0 +1,9 @@
+*.retry
+*.vault
+.vault_pass*
+group_vars/*/vault.yml
+host_vars/*/vault.yml
+web/data/
+*.log
+__pycache__/
+.DS_Store

@@ -1,0 +1,9 @@
+---
+# pfSense REST API connection — set these or override with -e / vault
+# pfsense_host: "https://pfsense.example.com:443"
+# pfsense_api_secret: "{{ vault_pfsense_api_secret }}"
+
+# OPNsense REST API connection (if applicable)
+# opnsense_host: "https://opnsense.example.com"
+# opnsense_api_key: "{{ vault_opnsense_api_key }}"
+# opnsense_api_secret: "{{ vault_opnsense_api_secret }}"
