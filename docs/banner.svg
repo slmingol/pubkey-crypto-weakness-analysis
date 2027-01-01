@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="220" viewBox="0 0 900 220" role="img" aria-labelledby="t d">
+  <title id="t">Public-key crypto audit</title>
+  <desc id="d">Ansible audit and fix for deprecated public-key cryptography, NIST SP 800-131A Rev 3</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#161b22"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#58a6ff"/>
+      <stop offset="100%" stop-color="#3fb950"/>
+    </linearGradient>
+    <linearGradient id="rule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#30363d" stop-opacity="0"/>
+      <stop offset="20%" stop-color="#30363d"/>
+      <stop offset="80%" stop-color="#30363d"/>
+      <stop offset="100%" stop-color="#30363d" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="900" height="220" rx="12" fill="url(#bg)"/>
+  <rect x="0.5" y="0.5" width="899" height="219" rx="12" fill="none" stroke="#30363d"/>
+
+  <!-- faint elliptic curve, decorative -->
+  <path d="M560 215 C 640 150, 690 70, 740 30 C 775 2, 800 40, 790 90 C 780 140, 830 190, 900 205"
+        fill="none" stroke="#58a6ff" stroke-opacity="0.10" stroke-width="3"/>
+  <path d="M620 220 C 690 160, 730 80, 775 45 C 805 22, 822 55, 815 100 C 808 140, 850 185, 900 195"
+        fill="none" stroke="#3fb950" stroke-opacity="0.08" stroke-width="3"/>
+
+  <!-- padlock icon -->
+  <g transform="translate(48 44)">
+    <rect width="92" height="92" rx="20" fill="#0d1117" stroke="url(#accent)" stroke-width="3"/>
+    <path d="M30 42 V32 a16 16 0 0 1 32 0 V42" fill="none" stroke="url(#accent)" stroke-width="6" stroke-linecap="round"/>
+    <rect x="23" y="42" width="46" height="32" rx="7" fill="url(#accent)"/>
+    <circle cx="46" cy="55" r="5" fill="#0d1117"/>
+    <rect x="44" y="58" width="4" height="9" rx="2" fill="#0d1117"/>
+  </g>
+
+  <!-- title -->
+  <text x="168" y="82" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="38" font-weight="700" fill="#f0f6fc">Public-key crypto audit</text>
+  <text x="168" y="112" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" fill="#8b949e">Find and fix deprecated algorithms with Ansible  ·  NIST SP 800-131A Rev 3</text>
+  <rect x="168" y="124" width="64" height="3" rx="1.5" fill="url(#accent)"/>
+
+  <rect x="48" y="156" width="804" height="1" fill="url(#rule)"/>
+
+  <!-- deadline chips -->
+  <g font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" font-weight="600">
+    <g transform="translate(48 172)">
+      <rect width="188" height="30" rx="15" fill="#f85149" fill-opacity="0.15" stroke="#f85149"/>
+      <text x="94" y="20" text-anchor="middle" fill="#ff7b72">DSA, SHA-1 sign: now</text>
+    </g>
+    <g transform="translate(252 172)">
+      <rect width="196" height="30" rx="15" fill="#d29922" fill-opacity="0.15" stroke="#d29922"/>
+      <text x="98" y="20" text-anchor="middle" fill="#e3b341">P-256, Ed25519: Dec 2027</text>
+    </g>
+    <g transform="translate(464 172)">
+      <rect width="180" height="30" rx="15" fill="#58a6ff" fill-opacity="0.15" stroke="#58a6ff"/>
+      <text x="90" y="20" text-anchor="middle" fill="#79c0ff">P-384, P-521: Dec 2028</text>
+    </g>
+    <g transform="translate(660 172)">
+      <rect width="192" height="30" rx="15" fill="#a371f7" fill-opacity="0.15" stroke="#a371f7"/>
+      <text x="96" y="20" text-anchor="middle" fill="#d2a8ff">All non-PQC: Dec 2032</text>
+    </g>
+  </g>
+</svg>
