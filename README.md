@@ -74,6 +74,7 @@ Scans all Linux hosts and queries pfSense via REST API. Emits a JSON report.
 | `apply_crypto_policy=true` | Sets system crypto policy to `FUTURE` | Fedora/RHEL only |
 | `update_openssl_config=true` | Adds MinProtocol + Curves to openssl.cnf | Debian/Ubuntu only |
 | `regenerate_self_signed=true` | Regenerates self-signed P-256 certs to P-384. Keeps subject and SAN. Finds the key by public key. Skips a cert with no matching key. Backs up originals. Does not restart services | All Linux |
+| `mitigate_opnsense=true` | Rewrites weak DH groups in OPNsense IPsec IKE and ESP proposals to `ecp384`. Works with `--check`. **CAUTION: renegotiates tunnels** | OPNsense 24.1+ |
 | `mitigate_pfsense=true` | Patches IPsec DH groups + OpenVPN curves via pfSense API v2 — **CAUTION: restarts tunnels** | pfSense |
 
 ---
@@ -140,13 +141,28 @@ vault_pfsense_api_secret: "your-api-key-here"
 
 ### OPNsense
 
-OPNsense is not automated in these playbooks. Manual steps:
+Automated for IPsec only, with `mitigate_opnsense=true`. It uses the OPNsense REST API for the swanctl-based IPsec connections (OPNsense 24.1 or later).
 
-1. **IPsec** — VPN > IPsec: set Phase 1/2 DH/PFS group to 20 (P-384) or 21 (P-521); remove groups 1, 2, 5, 19, 22, 23, 24
-2. **OpenVPN** — VPN > OpenVPN > Servers: set ECDH curve to `secp384r1`
-3. **Web GUI cert** — System > Trust > Certificates: generate new cert with `secp384r1` or RSA-3072; assign at System > Settings > Administration
-4. **SSH** — regenerate host key: `ssh-keygen -t ecdsa -b 521 -f /etc/ssh/ssh_host_ecdsa_key -N ""`
-5. **ACME plugin** — if using os-acme-client, set key type to `EC-384` or `RSA-3072`
+1. Create an API key and secret: System > Access > Users > your user > API keys. The user needs the IPsec privilege.
+2. Set `opnsense_host`, `opnsense_api_key` and `opnsense_api_secret` in `group_vars/all/vars.yml`. Keep the secret in `ansible-vault`.
+3. Dry run. It reads the config, prints the plan and changes nothing:
+   `ansible-playbook tasks/crypto_mitigate.yml --tags opnsense -e mitigate_opnsense=true --check`
+4. Run it again without `--check`.
+
+What it changes: in each IKE proposal and each ESP proposal it replaces the DH group tokens `modp768`, `modp1024`, `modp1536`, `modp1024s160`, `modp2048s224`, `modp2048s256` and `ecp256` with `ecp384` (group 20). It keeps the cipher and hash. It does not touch proposals that use a `ke1_` hybrid ML-KEM part. It then reconfigures the IPsec service.
+
+Limits:
+- The remote peer must accept group 20. Change both ends together. Tunnels renegotiate.
+- The play cannot read the `default` proposal. Review it by hand.
+- If OPNsense rejects a new proposal, the play fails and shows the reason. It changes nothing else.
+- I tested the play against a mock API on a local machine. I did not test it on a real OPNsense.
+
+Manual steps:
+
+1. **OpenVPN** — the OPNsense API has no ECDH curve field. Check VPN > OpenVPN > Instances by hand.
+2. **Web GUI cert** — System > Trust > Certificates: generate a new cert with `secp384r1` or RSA-3072; assign it at System > Settings > Administration
+3. **SSH** — regenerate host key: `ssh-keygen -t ecdsa -b 521 -f /etc/ssh/ssh_host_ecdsa_key -N ""`
+4. **ACME plugin** — if using os-acme-client, set key type to `EC-384` or `RSA-3072`
 
 ---
 

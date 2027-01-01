@@ -18,6 +18,9 @@
 #   regenerate_self_signed: Regenerates self-signed P-256 certs in /etc/ssl/private/
 #   mitigate_pfsense      : Patches pfSense IPsec + OpenVPN via REST API
 #                           CAUTION: will restart affected VPN tunnels
+#   mitigate_opnsense     : Patches OPNsense IPsec IKE/ESP proposals via REST API
+#                           (DH groups 1/2/5/19/22/23/24 -> ecp384). Works with --check.
+#                           CAUTION: will renegotiate tunnels. Needs OPNsense 24.1+.
 #
 # Run audit first to identify gaps:
 #   ansible-playbook -i inv tasks/crypto_audit.yml
@@ -539,6 +542,220 @@
           CAUTION: IPsec tunnels will renegotiate. Verify connectivity after run.
 
 
+- name: "Crypto Mitigate - OPNsense IPsec (opt-in, CAUTION - renegotiates tunnels)"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [opnsense]
+
+  vars:
+    # DH tokens in strongSwan proposal strings that NIST disallows now (groups 1, 2, 5, 22, 23, 24)
+    # or deprecates (group 19 = ecp256). The play replaces each one with ecp384 (group 20).
+    # Proposals with a "ke1_" hybrid ML-KEM part are left as they are.
+    _opn_weak_dh: "modp768|modp1024|modp1536|modp1024s160|modp2048s224|modp2048s256|ecp256"
+    _opn_regex: "(^|-)({{ _opn_weak_dh }})(?=$|-(?!ke1_))"
+    _opn_auth:
+      url_username: "{{ opnsense_api_key | default('') }}"
+      url_password: "{{ opnsense_api_secret | default('') }}"
+      force_basic_auth: true
+      validate_certs: "{{ opnsense_validate_certs | default(false) | bool }}"
+
+  tasks:
+    - name: Skip if not opted in
+      ansible.builtin.meta: end_play
+      when: not (mitigate_opnsense | default(false) | bool)
+
+    - name: Check OPNsense connection variables
+      ansible.builtin.assert:
+        that:
+          - opnsense_host is defined
+          - opnsense_api_key is defined
+          - opnsense_api_secret is defined
+        fail_msg: "Set opnsense_host, opnsense_api_key and opnsense_api_secret (see group_vars/all/vars.yml)."
+
+    # ── IKE (phase 1) proposals ──────────────────────────────────────────────
+    # Read-only GET calls run in --check mode too. The plan shows what would change.
+    - name: List OPNsense IPsec connections
+      ansible.builtin.uri:
+        url: "{{ opnsense_host }}/api/ipsec/connections/search_connection"
+        method: GET
+        return_content: true
+        timeout: 15
+        status_code: [200]
+        url_username: "{{ _opn_auth.url_username }}"
+        url_password: "{{ _opn_auth.url_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ _opn_auth.validate_certs }}"
+      register: _opn_conn_list
+      check_mode: false
+
+    - name: Read each IPsec connection
+      ansible.builtin.uri:
+        url: "{{ opnsense_host }}/api/ipsec/connections/get_connection/{{ item.uuid }}"
+        method: GET
+        return_content: true
+        timeout: 15
+        status_code: [200]
+        url_username: "{{ _opn_auth.url_username }}"
+        url_password: "{{ _opn_auth.url_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ _opn_auth.validate_certs }}"
+      loop: "{{ _opn_conn_list.json.rows | default([]) }}"
+      loop_control:
+        label: "{{ item.description | default(item.uuid) }}"
+      register: _opn_conn_get
+      check_mode: false
+
+    - name: Plan IKE proposal changes
+      ansible.builtin.set_fact:
+        _opn_conn_plan: >-
+          {{
+            _opn_conn_plan | default([]) + [{
+              'uuid': item.item.uuid,
+              'descr': item.item.description | default(item.item.uuid),
+              'old': _sel,
+              'new': _new
+            }]
+          }}
+      vars:
+        _sel: >-
+          {{ item.json.connection.proposals | default({}) | dict2items
+             | selectattr('value.selected', 'in', [1, '1', true]) | map(attribute='key') | list }}
+        _new: "{{ _sel | map('regex_replace', _opn_regex, '\\1ecp384') | unique | list }}"
+      loop: "{{ _opn_conn_get.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.description | default(item.item.uuid) }}"
+      when: _sel != _new
+
+    - name: Apply IKE proposal changes
+      ansible.builtin.uri:
+        url: "{{ opnsense_host }}/api/ipsec/connections/set_connection/{{ item.uuid }}"
+        method: POST
+        body_format: json
+        body:
+          connection:
+            proposals: "{{ item.new | join(',') }}"
+        return_content: true
+        timeout: 30
+        status_code: [200]
+        url_username: "{{ _opn_auth.url_username }}"
+        url_password: "{{ _opn_auth.url_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ _opn_auth.validate_certs }}"
+      loop: "{{ _opn_conn_plan | default([]) }}"
+      loop_control:
+        label: "{{ item.descr }}"
+      register: _opn_conn_set
+      changed_when: true
+      failed_when: (_opn_conn_set.json.result | default('')) != 'saved'
+
+    # ── ESP (phase 2) proposals ──────────────────────────────────────────────
+    - name: List OPNsense IPsec child entries
+      ansible.builtin.uri:
+        url: "{{ opnsense_host }}/api/ipsec/connections/search_child"
+        method: GET
+        return_content: true
+        timeout: 15
+        status_code: [200]
+        url_username: "{{ _opn_auth.url_username }}"
+        url_password: "{{ _opn_auth.url_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ _opn_auth.validate_certs }}"
+      register: _opn_child_list
+      check_mode: false
+
+    - name: Read each IPsec child entry
+      ansible.builtin.uri:
+        url: "{{ opnsense_host }}/api/ipsec/connections/get_child/{{ item.uuid }}"
+        method: GET
+        return_content: true
+        timeout: 15
+        status_code: [200]
+        url_username: "{{ _opn_auth.url_username }}"
+        url_password: "{{ _opn_auth.url_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ _opn_auth.validate_certs }}"
+      loop: "{{ _opn_child_list.json.rows | default([]) }}"
+      loop_control:
+        label: "{{ item.description | default(item.uuid) }}"
+      register: _opn_child_get
+      check_mode: false
+
+    - name: Plan ESP proposal changes
+      ansible.builtin.set_fact:
+        _opn_child_plan: >-
+          {{
+            _opn_child_plan | default([]) + [{
+              'uuid': item.item.uuid,
+              'descr': item.item.description | default(item.item.uuid),
+              'old': _sel,
+              'new': _new
+            }]
+          }}
+      vars:
+        _sel: >-
+          {{ item.json.child.esp_proposals | default({}) | dict2items
+             | selectattr('value.selected', 'in', [1, '1', true]) | map(attribute='key') | list }}
+        _new: "{{ _sel | map('regex_replace', _opn_regex, '\\1ecp384') | unique | list }}"
+      loop: "{{ _opn_child_get.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.description | default(item.item.uuid) }}"
+      when: _sel != _new
+
+    - name: Apply ESP proposal changes
+      ansible.builtin.uri:
+        url: "{{ opnsense_host }}/api/ipsec/connections/set_child/{{ item.uuid }}"
+        method: POST
+        body_format: json
+        body:
+          child:
+            esp_proposals: "{{ item.new | join(',') }}"
+        return_content: true
+        timeout: 30
+        status_code: [200]
+        url_username: "{{ _opn_auth.url_username }}"
+        url_password: "{{ _opn_auth.url_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ _opn_auth.validate_certs }}"
+      loop: "{{ _opn_child_plan | default([]) }}"
+      loop_control:
+        label: "{{ item.descr }}"
+      register: _opn_child_set
+      changed_when: true
+      failed_when: (_opn_child_set.json.result | default('')) != 'saved'
+
+    # ── Apply ─────────────────────────────────────────────────────────────────
+    - name: Reconfigure OPNsense IPsec service
+      ansible.builtin.uri:
+        url: "{{ opnsense_host }}/api/ipsec/service/reconfigure"
+        method: POST
+        body_format: json
+        body: {}
+        timeout: 60
+        status_code: [200]
+        url_username: "{{ _opn_auth.url_username }}"
+        url_password: "{{ _opn_auth.url_password }}"
+        force_basic_auth: true
+        validate_certs: "{{ _opn_auth.validate_certs }}"
+      when: (_opn_conn_plan | default([]) | length > 0) or (_opn_child_plan | default([]) | length > 0)
+
+    - name: Report OPNsense mitigation plan
+      ansible.builtin.debug:
+        msg: |
+          OPNsense IPsec {{ 'plan (--check, nothing changed)' if ansible_check_mode else 'changes' }}
+          ==============================
+          IKE proposals changed : {{ _opn_conn_plan | default([]) | length }}
+          {% for c in _opn_conn_plan | default([]) %}
+            {{ c.descr }}: {{ c.old | join(',') }}  ->  {{ c.new | join(',') }}
+          {% endfor %}
+          ESP proposals changed : {{ _opn_child_plan | default([]) | length }}
+          {% for c in _opn_child_plan | default([]) %}
+            {{ c.descr }}: {{ c.old | join(',') }}  ->  {{ c.new | join(',') }}
+          {% endfor %}
+          CAUTION: the peer must accept ecp384 (DH group 20). Change both ends together.
+          Not automated: OpenVPN curves (the OPNsense API has no curve field), web GUI cert, ACME key type.
+
+
 - name: Crypto Mitigate - Final Summary
   hosts: localhost
   connection: local
@@ -559,10 +776,9 @@
           │  CA-signed certs: NOT automated — submit new CSRs for P-384    │
           │                   or RSA-3072 certs to your CA before Mar 2027  │
           │                                                                 │
-          │  OPNsense       : Manual — configure via UI or API:             │
-          │    VPN > IPsec  : DH/PFS group -> 20 (P-384) or 21 (P-521)     │
-          │    VPN > OpenVPN: curve -> secp384r1                            │
-          │    System > Cert: regenerate admin cert with secp384r1/RSA-3072  │
+          │  OPNsense       : IPsec proposals patched with mitigate_opnsense=  │
+          │                   true. Still manual: OpenVPN curve (no API field),│
+          │                   web GUI cert, ACME key type                      │
           │                                                                 │
           │  User SSH keys  : Audit authorized_keys files — Ed25519 and     │
           │                   P-256 ECDSA client keys deprecated Dec 2027.   │

@@ -7,3 +7,4 @@
 # opnsense_host: "https://opnsense.example.com"
 # opnsense_api_key: "{{ vault_opnsense_api_key }}"
 # opnsense_api_secret: "{{ vault_opnsense_api_secret }}"
+# opnsense_validate_certs: false   # default false (self-signed GUI cert)
