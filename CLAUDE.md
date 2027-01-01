@@ -37,5 +37,7 @@ Makefile                   short commands (make help); config.mk holds site sett
 
 - Not automated: CA-signed TLS certs, user `authorized_keys`, ACME key type, Docker container certs, DNSSEC keys, OpenVPN curves on OPNsense (the API has no field), PQC migration.
 - The OPNsense play was tested only against a mock API.
+- System crypto policies (Fedora): `FUTURE` still allows P-256 and Ed25519. Removing them needs a custom policy module and would break HTTPS to many sites. Not automated.
+- The audit decides whether a host key counts by asking the running sshd (`ssh-keyscan`), not by the key file alone.
 - No OPNsense audit play yet. No `authorized_keys` scanner yet.
 - Ideas: cert expiry report, nginx/Apache cipher-string audit, DNSKEY algorithm check.

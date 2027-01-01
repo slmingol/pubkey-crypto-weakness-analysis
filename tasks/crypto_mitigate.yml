@@ -15,7 +15,8 @@
 #   restrict_client_key_algos: With deploy_sshd_dropin, also refuses ssh-ed25519 login keys.
 #   remove_ed25519_host_key: Removes the Ed25519 host key if a P-521 ECDSA or RSA>=3072
 #                           host key exists. Clients see a new host key.
-#   apply_crypto_policy   : Fedora/RHEL only — sets crypto policy to FUTURE
+#   apply_crypto_policy   : Fedora/RHEL only — sets crypto policy to FUTURE (RSA/DH minimum 3072,
+#                           no SHA-1 MAC, no AES-128). FUTURE still allows P-256 and Ed25519.
 #   update_openssl_config : Debian/Ubuntu — adds MinProtocol and Curves to openssl.cnf
 #   regenerate_self_signed: Regenerates self-signed P-256 certs in /etc/ssl/private/
 #   mitigate_pfsense      : Patches pfSense IPsec + OpenVPN via REST API

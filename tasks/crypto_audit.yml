@@ -104,6 +104,17 @@
               return 'info'
 
           # ── SSH host keys ─────────────────────────────────────────────────────
+          # Ask the running sshd which host key types it offers. This needs no root.
+          # A key file that sshd does not offer is not a finding (macOS recreates
+          # Ed25519 keys, and the sshd drop-in can hide a type). None means unknown.
+          offered = None
+          r = run(['ssh-keyscan', '-T', '3', '127.0.0.1'])
+          if r.returncode == 0:
+              types = {l.split()[1] for l in r.stdout.splitlines()
+                       if l.strip() and not l.startswith('#') and len(l.split()) >= 3}
+              if types:
+                  offered = types
+
           ssh_keys = []
           for kfile in sorted(glob.glob('/etc/ssh/ssh_host_*_key.pub')):
               r = run(['ssh-keygen', '-l', '-f', kfile])
@@ -112,14 +123,17 @@
               parts = r.stdout.split()
               bits  = int(parts[0]) if parts else 0
               algo  = parts[-1].strip('()') if len(parts) >= 4 else 'unknown'
-              ssh_keys.append({'file': kfile, 'bits': bits, 'algo': algo})
+              tname = {'ED25519': 'ssh-ed25519', 'RSA': 'ssh-rsa', 'DSA': 'ssh-dss',
+                       'ECDSA': 'ecdsa-sha2-nistp%d' % bits}.get(algo, '')
+              is_offered = None if offered is None else (tname in offered)
+              ssh_keys.append({'file': kfile, 'bits': bits, 'algo': algo, 'offered': is_offered})
 
-              if algo in ('ECDSA',) and bits == 256:
+              if algo in ('ECDSA',) and bits == 256 and is_offered is not False:
                   findings.append({'type': 'ssh_host_key', 'severity': 'high',
                       'item': kfile,
                       'detail': 'P-256 ECDSA host key (256-bit) — deprecated now, disallowed Dec 2027',
                       'fix': 'ssh-keygen -t ecdsa -b 521 -f /etc/ssh/ssh_host_ecdsa_key -N "" (regenerates in place)'})
-              elif algo in ('ED25519',):
+              elif algo in ('ED25519',) and is_offered is not False:
                   findings.append({'type': 'ssh_host_key', 'severity': 'high',
                       'item': kfile,
                       'detail': 'Ed25519 host key — deprecated now, disallowed Dec 2027',
@@ -271,11 +285,14 @@
           r = run(['update-crypto-policies', '--show'])
           if r.returncode == 0:
               crypto_policy = r.stdout.strip()
-              if crypto_policy not in ('FUTURE', 'FIPS', 'FIPS:NO-SHA1'):
+              # FUTURE still allows P-256 and Ed25519, so it is not a fix for those.
+              # Only LEGACY (SHA-1 signatures, 1024-bit RSA) or a SHA1 subpolicy is a finding.
+              base, _, subs = crypto_policy.partition(':')
+              if base == 'LEGACY' or 'SHA1' in subs.split(':'):
                   findings.append({'type': 'crypto_policy', 'severity': 'high',
                       'item': crypto_policy,
-                      'detail': f'System crypto policy is {crypto_policy!r} — does not exclude P-256/Ed25519/SHA-1',
-                      'fix': 'update-crypto-policies --set FUTURE'})
+                      'detail': f'System crypto policy is {crypto_policy!r} — allows SHA-1 signatures and small keys',
+                      'fix': 'update-crypto-policies --set DEFAULT'})
 
           openssl_curves = None
           for cfg in ('/etc/ssl/openssl.cnf', '/etc/pki/tls/openssl.cnf'):
