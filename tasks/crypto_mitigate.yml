@@ -3,14 +3,16 @@
 # NIST SP 800-131A Rev 3 and NSA/CISA/NIST joint advisory (December 30, 2026).
 #
 # DEFAULT behavior (no extra vars):
-#   - Regenerates P-256 ECDSA host keys to P-521 in place
-#   - Regenerates RSA host keys < 3072 bits to RSA-4096
-#   - Removes DSA host keys
-#   - Adds /etc/ssh/sshd_config.d/10-crypto-hardening.conf drop-in
-#     (keeps ssh-ed25519 client keys working; -e restrict_client_key_algos=true drops them)
-#   - Restarts sshd
+#   - Removes DSA host keys (disallowed now). Skips a host whose sshd_config names the key.
 #
 # OPT-IN flags (add -e "flag=true"):
+#   rekey_host_keys       : Regenerates a P-256 ECDSA host key as P-521 and an RSA host key
+#                           under 3072 bits as RSA-4096. Clients see new host keys.
+#   deploy_sshd_dropin    : Adds /etc/ssh/sshd_config.d/10-crypto-hardening.conf. It removes
+#                           ecdh-sha2-nistp256, SHA-1/MD5/umac-64 MACs (and the P-256 host key
+#                           algorithm when another host key exists) from the defaults. It keeps
+#                           post-quantum key exchange. Checks with sshd -T that it took effect.
+#   restrict_client_key_algos: With deploy_sshd_dropin, also refuses ssh-ed25519 login keys.
 #   remove_ed25519_host_key: Removes the Ed25519 host key if a P-521 ECDSA or RSA>=3072
 #                           host key exists. Clients see a new host key.
 #   apply_crypto_policy   : Fedora/RHEL only — sets crypto policy to FUTURE
@@ -52,6 +54,7 @@
       changed_when: false
       failed_when: false
       become: false
+      check_mode: false
 
     - name: Skip hosts with Python older than 3.9
       ansible.builtin.meta: end_host
@@ -63,12 +66,28 @@
           - distribution
           - os_family
 
-    # ── DSA host key: disallowed NOW ─────────────────────────────────────────
+    # ── DSA host key: disallowed NOW (always) ────────────────────────────────
+    # Read-only probes run in --check mode too (check_mode: false).
     - name: Check for DSA host key
       ansible.builtin.stat:
         path: /etc/ssh/ssh_host_dsa_key
       register: _dsa_key
 
+    - name: Check whether sshd loads a DSA host key
+      ansible.builtin.shell: sshd -T 2>/dev/null | grep -E '^hostkey .*/ssh_host_dsa_key$'
+      register: _dsa_loaded
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Warn when sshd is configured to use the DSA host key
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: sshd_config names the DSA host key. Not removed. Remove the HostKey line first."
+      when:
+        - _dsa_key.stat.exists | default(false)
+        - _dsa_loaded.rc == 0
+
+    # sshd does not load DSA keys in current OpenSSH, so no restart is needed.
     - name: Remove DSA host key (disallowed NOW per NIST)
       ansible.builtin.file:
         path: "{{ item }}"
@@ -76,10 +95,12 @@
       loop:
         - /etc/ssh/ssh_host_dsa_key
         - /etc/ssh/ssh_host_dsa_key.pub
-      when: _dsa_key.stat.exists | default(false)
-      notify: restart sshd
+      when:
+        - _dsa_key.stat.exists | default(false)
+        - _dsa_loaded.rc != 0
 
-    # ── ECDSA host key: regenerate P-256 to P-521 ───────────────────────────
+    # ── Host key rotation (opt-in: rekey_host_keys=true) ─────────────────────
+    # New fingerprints: clients that pinned the old key see a warning.
     - name: Check ECDSA host key size
       ansible.builtin.shell: |
         f="/etc/ssh/ssh_host_ecdsa_key.pub"
@@ -88,6 +109,7 @@
       register: _ecdsa_bits
       changed_when: false
       failed_when: _ecdsa_bits.rc not in [0, 2]
+      check_mode: false
 
     - name: Regenerate ECDSA host key to P-521 (was P-256)
       ansible.builtin.shell: |
@@ -97,11 +119,11 @@
         chmod 600 /etc/ssh/ssh_host_ecdsa_key
         chmod 644 /etc/ssh/ssh_host_ecdsa_key.pub
       when:
+        - rekey_host_keys | default(false) | bool
         - _ecdsa_bits.rc == 0
         - _ecdsa_bits.stdout | trim | int == 256
       notify: restart sshd
 
-    # ── RSA host key: upgrade < 3072 to 4096 ────────────────────────────────
     - name: Check RSA host key size
       ansible.builtin.shell: |
         f="/etc/ssh/ssh_host_rsa_key.pub"
@@ -110,6 +132,7 @@
       register: _rsa_bits
       changed_when: false
       failed_when: _rsa_bits.rc not in [0, 2]
+      check_mode: false
 
     - name: Regenerate RSA host key to 4096 bits (was < 3072)
       ansible.builtin.shell: |
@@ -119,6 +142,7 @@
         chmod 600 /etc/ssh/ssh_host_rsa_key
         chmod 644 /etc/ssh/ssh_host_rsa_key.pub
       when:
+        - rekey_host_keys | default(false) | bool
         - _rsa_bits.rc == 0
         - _rsa_bits.stdout | trim | int < 3072
       notify: restart sshd
@@ -157,44 +181,33 @@
         - _ed25519_removal is not skipped
         - "'KEPT_NO_REPLACEMENT' in _ed25519_removal.stdout"
 
-    # ── sshd_config drop-in: restrict algorithms ─────────────────────────────
+    # ── sshd_config drop-in (opt-in: deploy_sshd_dropin=true) ────────────────
+    # The drop-in only removes weak algorithms from the defaults.
+    - name: Count host keys that are not P-256 ECDSA
+      ansible.builtin.shell: |
+        for f in /etc/ssh/ssh_host_*_key.pub; do
+          [ -f "$f" ] && ssh-keygen -l -f "$f"
+        done | awk '!($1 == 256 && $NF == "(ECDSA)")' | wc -l
+      register: _hostkeys_other
+      changed_when: false
+      check_mode: false
+      when: deploy_sshd_dropin | default(false) | bool
+
     - name: Ensure sshd_config.d directory exists
       ansible.builtin.file:
         path: /etc/ssh/sshd_config.d
         state: directory
         mode: '0755'
+      when: deploy_sshd_dropin | default(false) | bool
 
     - name: Deploy sshd crypto hardening drop-in
-      ansible.builtin.copy:
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../templates/10-crypto-hardening.conf.j2"
         dest: /etc/ssh/sshd_config.d/10-crypto-hardening.conf
         mode: '0644'
-        content: |
-          # NIST SP 800-131A Rev 3 crypto hardening — managed by Ansible
-          # Deployed: {{ now(utc=True).strftime('%Y-%m-%dT%H:%M:%SZ') }}
-          #
-          # Disallowed NOW:   DSA keys, HMAC-SHA1/MD5, DH group14-sha1
-          # Deprecated 2027:  P-256 (nistp256), Ed25519
-          # Acceptable:       P-521, P-384 (through 2028), RSA-4096, FFDH-group18/16
-
-          # Host key types offered to clients (order = preference)
-          # ecdsa-sha2-nistp256 and ssh-ed25519 excluded — deprecated/disallowed
-          HostKeyAlgorithms ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256
-
-          # Key exchange algorithms
-          # Excludes: ecdh-sha2-nistp256 (P-256, deprecated), group14/group1 (disallowed)
-          KexAlgorithms ecdh-sha2-nistp521,diffie-hellman-group18-sha512,diffie-hellman-group16-sha512,diffie-hellman-group-exchange-sha256
-
-          # Public key auth algorithms accepted from clients.
-          # ssh-ed25519 stays allowed by default so user logins keep working.
-          # Set restrict_client_key_algos=true to drop it (deprecated, disallowed Dec 2027).
-          PubkeyAcceptedAlgorithms ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256{{ '' if (restrict_client_key_algos | default(false) | bool) else ',ssh-ed25519' }}
-
-          # Ciphers: AES-256 only (AES-128 acceptable per NIST but excluded for margin)
-          Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes256-ctr
-
-          # MACs: exclude SHA-1 and MD5 (disallowed)
-          MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512,hmac-sha2-256
-
+      vars:
+        _drop_p256_hostkey: "{{ (_hostkeys_other.stdout | default('0') | trim | int) > 0 }}"
+      when: deploy_sshd_dropin | default(false) | bool
       notify: restart sshd
 
     - name: Validate sshd config syntax
@@ -202,6 +215,18 @@
       changed_when: false
       register: _sshd_test
       failed_when: _sshd_test.rc != 0
+      check_mode: false
+
+    # sshd -T reads the config on disk. The removed algorithms must be gone.
+    - name: Check that the drop-in took effect
+      ansible.builtin.shell: |
+        sshd -T | grep -iE '^(kexalgorithms|macs) ' | grep -E 'ecdh-sha2-nistp256|hmac-sha1|umac-64' || true
+      register: _dropin_effect
+      changed_when: false
+      failed_when: _dropin_effect.stdout | length > 0
+      when:
+        - deploy_sshd_dropin | default(false) | bool
+        - not ansible_check_mode
 
 
 - name: Crypto Mitigate - Fedora/RHEL crypto policy (opt-in)
@@ -773,8 +798,9 @@
           ┌───────────────────────────────────────────────────────────────┐
           │  CRYPTO MITIGATION COMPLETE — MANUAL STEPS REQUIRED           │
           ├───────────────────────────────────────────────────────────────┤
-          │  SSH host keys  : Updated. Clients will see new fingerprints   │
-          │                   and need known_hosts updated on next connect  │
+          │  SSH host keys  : DSA keys removed. Other keys change only with │
+          │                   rekey_host_keys or remove_ed25519_host_key;   │
+          │                   then clients need known_hosts updated         │
           │                                                                 │
           │  CA-signed certs: NOT automated — submit new CSRs for P-384    │
           │                   or RSA-3072 certs to your CA before Mar 2027  │

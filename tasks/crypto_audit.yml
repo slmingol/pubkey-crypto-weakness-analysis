@@ -33,10 +33,16 @@
       changed_when: false
       failed_when: false
       become: false
+      check_mode: false
 
     - name: Report hosts skipped for old Python
       ansible.builtin.debug:
         msg: "{{ inventory_hostname }}: SKIPPED. Needs Python 3.9 or later (found 3.{{ _py_minor.stdout | regex_search('[0-9]+') | default('0') }})."
+      when: (_py_minor.stdout | regex_search('[0-9]+') | default('0') | int) < 9
+
+    - name: Record that this host was skipped
+      ansible.builtin.set_fact:
+        crypto_audit_skipped: true
       when: (_py_minor.stdout | regex_search('[0-9]+') | default('0') | int) < 9
 
     - name: Skip hosts with Python older than 3.9
@@ -524,7 +530,7 @@
         dest: "{{ playbook_dir }}/../web/data/crypto_audit_report.json"
       vars:
         _hosts: "{{ _host_results | default([]) }}"
-        _skipped: "{{ groups['all'] | difference(_hosts | map(attribute='hostname') | list) | list }}"
+        _skipped: "{{ groups['all'] | map('extract', hostvars) | selectattr('crypto_audit_skipped', 'defined') | map(attribute='inventory_hostname') | list }}"
         _pfsense: "{{ pfsense_audit_result | default({}) }}"
         _total_findings: >-
           {{
@@ -558,7 +564,7 @@
           │  NIST SP 800-131A Rev 3 / NSA-CISA Dec 30 2026      │
           ├─────────────────────────────────────────────────────┤
           │  Hosts checked   : {{ '%3d' | format((_host_results | default([])) | length) }}                              │
-          │  Hosts skipped   : {{ '%3d' | format(groups['all'] | difference((_host_results | default([])) | map(attribute='hostname') | list) | length) }}   (see report summary.hosts_skipped)  │
+          │  Hosts skipped   : {{ '%3d' | format(groups['all'] | map('extract', hostvars) | selectattr('crypto_audit_skipped', 'defined') | list | length) }}   (see report summary.hosts_skipped)  │
           │  Hosts w/findings: {{ '%3d' | format((_host_results | default([]) | selectattr('finding_count','gt',0) | list) | length) }}                              │
           │  CRITICAL        : {{ '%3d' | format((_host_results | default([]) | map(attribute='critical_count') | map('int') | sum)) }}  (disallowed NOW)             │
           │  HIGH            : {{ '%3d' | format((_host_results | default([]) | map(attribute='high_count') | map('int') | sum)) }}  (disallowed Dec 2027)            │

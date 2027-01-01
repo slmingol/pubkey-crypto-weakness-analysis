@@ -25,7 +25,7 @@
 ---
 
 > [!WARNING]
-> The mitigation playbook changes live systems. It replaces SSH host keys, rewrites `sshd_config.d`, and restarts `sshd`. A bad change can lock you out. Run `--check --diff` first. Test on one host first. Keep a second SSH session open. See [Before you run the mitigation](#before-you-run-the-mitigation).
+> The mitigation playbook changes live systems. The opt-in steps replace SSH host keys and add an `sshd_config.d` drop-in, then restart `sshd`. A bad change can lock you out. Run `--check --diff` first. Test on one host first. Keep a second SSH session open. See [Before you run the mitigation](#before-you-run-the-mitigation).
 
 ## Why this exists
 
@@ -106,20 +106,16 @@ Hosts with Python older than 3.9 are skipped and listed in the report under `sum
 
 ## What it fixes
 
-`tasks/crypto_mitigate.yml` always runs the SSH hardening play:
-
-- Removes DSA host keys (disallowed now)
-- Regenerates a P-256 ECDSA host key as P-521, in place
-- Regenerates an RSA host key below 3072 bits as RSA-4096
-- Deploys `/etc/ssh/sshd_config.d/10-crypto-hardening.conf`
-- Validates with `sshd -t`, then restarts `sshd`
+`tasks/crypto_mitigate.yml` does one thing by default: it removes DSA host keys (disallowed now). It skips a host whose `sshd_config` still names the key. It does not restart `sshd`, because `sshd` does not load DSA keys.
 
 Everything else is opt-in. Add each flag with `-e "flag=true"`.
 
 | Flag | Effect | Targets |
 |------|--------|---------|
+| `rekey_host_keys` | Regenerates a P-256 ECDSA host key as P-521 and an RSA host key under 3072 bits as RSA-4096, in place. Clients see new host keys | All Linux |
+| `deploy_sshd_dropin` | Adds `/etc/ssh/sshd_config.d/10-crypto-hardening.conf`. It removes `ecdh-sha2-nistp256`, SHA-1, MD5 and `umac-64` MACs from the OpenSSH defaults, and the P-256 host key algorithm when the host has another host key. It keeps post-quantum key exchange. It runs `sshd -T` to check the change took effect | All Linux |
 | `remove_ed25519_host_key` | Removes the Ed25519 host key if a P-521 ECDSA or RSA-3072+ host key exists. Clients see a new host key | All Linux |
-| `restrict_client_key_algos` | Drops `ssh-ed25519` from `PubkeyAcceptedAlgorithms`. **Blocks users with Ed25519 keys** | All Linux |
+| `restrict_client_key_algos` | With `deploy_sshd_dropin`, also refuses `ssh-ed25519` login keys. **Blocks users with Ed25519 keys** | All Linux |
 | `apply_crypto_policy` | Sets the system crypto policy to `FUTURE` | Fedora / RHEL |
 | `update_openssl_config` | Adds `MinProtocol` and `Curves` to `openssl.cnf` | Debian / Ubuntu |
 | `regenerate_self_signed` | Regenerates self-signed P-256 certs as P-384. Keeps subject and SAN. Finds the key by public key. Skips a cert with no matching key. Backs up originals. Does not restart services | All Linux |
@@ -132,34 +128,44 @@ Everything else is opt-in. Add each flag with `-e "flag=true"`.
 2. Run `--check --diff` on one host.
 3. Apply to that host. Open a second SSH session first.
 4. Check that you can still log in, then roll out to the rest.
-5. Update `known_hosts` on your clients. Host keys change.
+5. If you used `rekey_host_keys` or `remove_ed25519_host_key`, update `known_hosts` on your clients. Host keys change.
 
 > [!CAUTION]
 > The pfSense and OPNsense plays renegotiate VPN tunnels. The remote peer must accept the new DH group. The OPNsense play was tested only against a mock API. The software comes with no warranty.
 
 ## Quick start
 
-**Prerequisites:** `pip install ansible` (2.14 or later, for `ansible.builtin.*` names). Put your hosts in `inventory/hosts`. Put API settings in `group_vars/all/vars.yml`, and keep secrets in `ansible-vault`.
+**Prerequisites:** `pip install ansible` (2.14 or later, for `ansible.builtin.*` names). Put your hosts in `inventory/hosts`, or point `INVENTORY` at your own. Keep secrets in `ansible-vault`.
 
 ```bash
-# 1. Audit. Read-only. Safe to run anytime.
-ansible-playbook -i inventory/hosts tasks/crypto_audit.yml
+cp config.mk.example config.mk   # set INVENTORY, VAULT_ARGS, TARGET (git-ignored)
 
-# 2. Read the report
-python3 -m json.tool web/data/crypto_audit_report.json | less
-python3 -I scripts/render_report.py      # writes web/crypto_audit_report.html
-
-# 3. Dry-run the mitigation
-ansible-playbook -i inventory/hosts tasks/crypto_mitigate.yml --check --diff
-
-# 4. Apply the defaults (SSH host keys + sshd_config drop-in)
-ansible-playbook -i inventory/hosts tasks/crypto_mitigate.yml
+make audit                       # 1. read-only audit, writes web/data/crypto_audit_report.json
+make serve                       # 2. HTML report at http://127.0.0.1:8765/
+make plan LIMIT=host1.example    # 3. dry run on one host (--check --diff)
+make fix  LIMIT=host1.example    # 4. apply (default: remove DSA host keys)
+make fix  LIMIT=host1.example FLAGS='rekey_host_keys=true deploy_sshd_dropin=true'
 ```
 
+`make help` lists every target. Variables:
+
+| Variable | Meaning |
+|---|---|
+| `LIMIT` | Hosts or groups, comma-separated. The localhost plays still run, so the report is written |
+| `FLAGS` | Extra variables, for example `'rekey_host_keys=true deploy_sshd_dropin=true'` |
+| `TARGET` | Host pattern for every run, for example `'all:!kvm_devices'` |
+| `INVENTORY`, `VAULT_ARGS` | Set once in `config.mk` |
+| `PORT`, `BIND` | Report server. To share it on your LAN: `make serve BIND=0.0.0.0` (no login, no TLS) |
+
 <details>
-<summary><b>More examples</b> (per-OS flags, single host, exclude a group)</summary>
+<summary><b>Plain <code>ansible-playbook</code> commands</b> (what <code>make</code> runs)</summary>
 
 ```bash
+# Audit, then dry-run and apply
+ansible-playbook -i inventory/hosts tasks/crypto_audit.yml
+ansible-playbook -i inventory/hosts tasks/crypto_mitigate.yml --check --diff
+ansible-playbook -i inventory/hosts tasks/crypto_mitigate.yml
+
 # Fedora / RHEL hardening
 ansible-playbook -i inventory/hosts tasks/crypto_mitigate.yml -e "apply_crypto_policy=true"
 

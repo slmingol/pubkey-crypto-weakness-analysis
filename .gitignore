@@ -8,3 +8,5 @@ web/data/
 __pycache__/
 .DS_Store
 web/
+config.mk
+web.root-owned/

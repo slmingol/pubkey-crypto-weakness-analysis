@@ -1,0 +1,14 @@
+# Copy to config.mk (git-ignored). Values here override the Makefile defaults.
+
+# Ansible inventory file or directory
+INVENTORY  = inventory/hosts
+
+# Extra ansible-playbook arguments, for example a vault password file
+# VAULT_ARGS = --vault-password-file ~/.ansible/vault_pass.txt
+
+# Host pattern for every run, for example to skip a group
+# TARGET = all:!kvm_devices
+
+# Report server
+# PORT = 8765
+# BIND = 127.0.0.1

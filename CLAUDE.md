@@ -12,14 +12,18 @@ group_vars/all/vars.yml    API credential placeholders (no secrets)
 tasks/crypto_audit.yml     read-only audit, writes web/data/crypto_audit_report.json
 tasks/crypto_mitigate.yml  remediation, opt-in flags per play
 scripts/render_report.py   JSON report to one self-contained HTML page
+templates/                 sshd drop-in template
+Makefile                   short commands (make help); config.mk holds site settings (git-ignored)
 ```
 
 ## Design
 
 - `crypto_audit.yml` has 3 plays: Linux hosts (an embedded Python script prints JSON between `__CRYPTOJSON__` markers), pfSense over its REST API, and a report play on localhost.
-- `crypto_mitigate.yml` has 6 plays: SSH hardening (always runs), crypto policy, OpenSSL config, self-signed certs, pfSense, OPNsense. The last 5 are opt-in (`apply_crypto_policy`, `update_openssl_config`, `regenerate_self_signed`, `mitigate_pfsense`, `mitigate_opnsense`).
+- `crypto_mitigate.yml` has 6 plays: SSH (default: remove DSA host keys; opt-in `rekey_host_keys`, `remove_ed25519_host_key`, `deploy_sshd_dropin`), crypto policy, OpenSSL config, self-signed certs, pfSense, OPNsense. The other 5 are opt-in (`apply_crypto_policy`, `update_openssl_config`, `regenerate_self_signed`, `mitigate_pfsense`, `mitigate_opnsense`).
 - Severity: `critical` = disallowed now, `high` = disallowed Dec 31 2027, `medium` = deprecated Dec 31 2028. Weak MACs rate medium because the advisory does not name any MAC.
 - Plays that run on `localhost` set `become: false`. Otherwise an inventory with `ansible_become=yes` creates the report files as root.
+- The sshd drop-in only removes algorithms from the defaults (`KexAlgorithms -a,b`). One leading `-` marks the whole list. Never write `-a,-b`.
+- Read-only probe tasks set `check_mode: false` so `--check` still works. `raw` and `shell` tasks are skipped in check mode otherwise.
 - Hosts with Python older than 3.9 are skipped and listed under `summary.hosts_skipped`.
 - The default host pattern is `all`. Use `-e target_hosts='all:!group'` to exclude a group.
 

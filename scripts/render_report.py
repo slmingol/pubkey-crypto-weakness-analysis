@@ -70,7 +70,13 @@ o.append('</div>')
 crit_types = collections.Counter(k[1] for k in groups if k[0] == 'critical')
 o.append('<div class="note"><b>Read this first.</b> ')
 dsa = [k for k in groups if k[0] == 'critical' and 'DSA' in k[2]]
-o.append(f'The only finding that is disallowed now is the DSA host key: {sum(len(groups[k]["hosts"]) for k in dsa)} host(s). ')
+ncrit = S['critical']
+if ncrit == 0:
+    o.append('No finding is disallowed now. ')
+else:
+    o.append(f'{ncrit} finding(s) are disallowed now. ')
+    if dsa:
+        o.append(f'DSA host keys: {sum(len(groups[k]["hosts"]) for k in dsa)} host(s). ')
 o.append(f'Every host also has the default P-256 ECDSA and Ed25519 SSH host keys. NIST deprecates them now and disallows them on Dec 31 2027. ')
 o.append('Weak MACs (<code>hmac-sha1</code>, <code>umac-64</code>) rate Medium. The advisory does not name any MAC.</div>')
 
