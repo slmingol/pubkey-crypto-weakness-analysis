@@ -45,7 +45,7 @@ main{max-width:1100px;margin:0 auto;padding:28px 20px 60px}h1{font-size:24px;mar
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px}.card b{display:block;font-size:28px;line-height:1.1}.card span{color:var(--mut);font-size:13px}
 .card.critical b{color:var(--crit)}.card.high b{color:var(--high)}.card.medium b{color:var(--med)}
 table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--mut);font-weight:600;font-size:13px}
-td.n{text-align:right;font-variant-numeric:tabular-nums}.b{display:inline-block;font-size:12px;font-weight:600;border:1px solid currentColor;border-radius:4px;padding:0 6px}
+th.n,td.n{text-align:right;font-variant-numeric:tabular-nums}table.fx{table-layout:fixed}table.fx td,table.fx th{overflow-wrap:anywhere}.bar{margin-top:3px}.b{display:inline-block;font-size:12px;font-weight:600;border:1px solid currentColor;border-radius:4px;padding:0 6px}
 .b.critical{color:var(--crit)}.b.high{color:var(--high)}.b.medium{color:var(--med)}.b.ok{color:var(--ok)}
 .bar{display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--line);min-width:90px}.bar i.critical{background:var(--crit)}.bar i.high{background:var(--high)}.bar i.medium{background:var(--med)}
 details{border:1px solid var(--line);border-radius:8px;margin:8px 0;background:var(--card)}summary{cursor:pointer;padding:9px 12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
@@ -90,7 +90,7 @@ for (sev, typ, det), g in grouped:
 o.append('</table>')
 
 # ---- per host
-o.append('<h2>Hosts</h2><table><tr><th>Host</th><th>OS</th><th class="n">Crit</th><th class="n">High</th><th class="n">Med</th><th>Mix</th></tr>')
+o.append('<h2>Hosts</h2><table class="fx"><colgroup><col style="width:26%"><col style="width:26%"><col style="width:8%"><col style="width:8%"><col style="width:8%"><col style="width:24%"></colgroup><tr><th>Host</th><th>OS</th><th class="n">Crit</th><th class="n">High</th><th class="n">Med</th><th>Mix</th></tr>')
 for h in hosts:
     o.append(f'<tr><td>{e(h["hostname"])}</td><td>{e(h.get("distribution","").strip())}</td><td class="n">{h["critical_count"]}</td><td class="n">{h["high_count"]}</td><td class="n">{h["medium_count"]}</td><td><div class="bar">{bar(h)}</div></td></tr>')
 for sk in S.get('hosts_skipped', []):
