@@ -11,6 +11,8 @@
 #   - Restarts sshd
 #
 # OPT-IN flags (add -e "flag=true"):
+#   remove_ed25519_host_key: Removes the Ed25519 host key if a P-521 ECDSA or RSA>=3072
+#                           host key exists. Clients see a new host key.
 #   apply_crypto_policy   : Fedora/RHEL only — sets crypto policy to FUTURE
 #   update_openssl_config : Debian/Ubuntu — adds MinProtocol and Curves to openssl.cnf
 #   regenerate_self_signed: Regenerates self-signed P-256 certs in /etc/ssl/private/
@@ -117,6 +119,40 @@
         - _rsa_bits.rc == 0
         - _rsa_bits.stdout | trim | int < 3072
       notify: restart sshd
+
+    # ── Ed25519 host key: deprecated, disallowed Dec 2027 (opt-in) ──────────
+    - name: Remove Ed25519 host key when a replacement host key exists
+      ansible.builtin.shell: |
+        set -e
+        [ -f /etc/ssh/ssh_host_ed25519_key ] || { echo "ABSENT"; exit 0; }
+        ok=0
+        f=/etc/ssh/ssh_host_ecdsa_key.pub
+        if [ -f "$f" ]; then
+          bits=$(ssh-keygen -l -f "$f" | awk '{print $1}')
+          [ "$bits" = "521" ] && ok=1
+        fi
+        f=/etc/ssh/ssh_host_rsa_key.pub
+        if [ -f "$f" ]; then
+          bits=$(ssh-keygen -l -f "$f" | awk '{print $1}')
+          [ "$bits" -ge 3072 ] && ok=1
+        fi
+        if [ "$ok" = "1" ]; then
+          rm -f /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub
+          echo "REMOVED"
+        else
+          echo "KEPT_NO_REPLACEMENT"
+        fi
+      register: _ed25519_removal
+      changed_when: "'REMOVED' in _ed25519_removal.stdout"
+      when: remove_ed25519_host_key | default(false) | bool
+      notify: restart sshd
+
+    - name: Warn when Ed25519 host key stays
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: Ed25519 host key kept. No P-521 ECDSA or RSA>=3072 host key exists to replace it."
+      when:
+        - _ed25519_removal is not skipped
+        - "'KEPT_NO_REPLACEMENT' in _ed25519_removal.stdout"
 
     # ── sshd_config drop-in: restrict algorithms ─────────────────────────────
     - name: Ensure sshd_config.d directory exists
@@ -286,46 +322,78 @@
           issuer=$(openssl x509 -in "$f" -noout -issuer 2>/dev/null | sed 's/issuer=//')
           [ "$subject" != "$issuer" ] && continue  # skip CA-signed
           curve=$(echo "$info" | grep -E "ASN1 OID|NIST Curve" | head -1 | awk -F: '{print $2}' | xargs)
-          keysize=$(echo "$info" | grep "Public-Key:" | head -1 | grep -oP '\d+')
+          keysize=$(echo "$info" | sed -n 's/.*Public-Key: (\([0-9][0-9]*\) bit).*/\1/p' | head -1)
           if echo "$curve" | grep -qE "prime256v1|P-256|secp256r1|secp224r1" || \
              (echo "$info" | grep -q "id-ecPublicKey" && [ "${keysize:-0}" -le 256 ]); then
             echo "$f"
           fi
         done
+      args:
+        executable: /bin/bash
       register: _p256_self_signed
       changed_when: false
       failed_when: false
 
+    # Each cert is matched to its private key by public key, not by file name.
+    # "openssl x509 -signkey" keeps the subject and the extensions (SAN).
+    # A cert with no matching key file is skipped and reported.
     - name: Regenerate self-signed P-256 certs to P-384
       ansible.builtin.shell: |
-        set -e
-        f="{{ item }}"
-        base="${f%.*}"
-        keyfile="${base}.key"
+        set -euo pipefail
+        f={{ item | quote }}
+        keydir=/etc/ssl/private
+        stamp=$(date +%Y%m%d)
 
-        # Backup originals
-        cp -p "$f" "${f}.bak.$(date +%Y%m%d)"
-        [ -f "$keyfile" ] && cp -p "$keyfile" "${keyfile}.bak.$(date +%Y%m%d)"
+        # Find the private key that matches the cert public key
+        want=$(openssl x509 -in "$f" -noout -pubkey)
+        keyfile=""
+        for k in "$keydir"/*; do
+          [ -f "$k" ] || continue
+          case "$k" in *.bak.*) continue ;; esac
+          have=$(openssl pkey -in "$k" -pubout 2>/dev/null </dev/null) || continue
+          if [ "$have" = "$want" ]; then keyfile="$k"; break; fi
+        done
+        if [ -z "$keyfile" ]; then
+          echo "SKIP no matching private key for $f"
+          exit 0
+        fi
 
-        # Extract existing subject for re-use
-        subj=$(openssl x509 -in "$f" -noout -subject 2>/dev/null \
-               | sed 's/subject=//' | sed 's/,\s*/\//g; s/^/\//')
-        days=$(openssl x509 -in "$f" -noout -enddate 2>/dev/null \
-               | cut -d= -f2 | xargs -I{} python3 -c \
-               "from datetime import datetime; print(max(365,(datetime.strptime('{}','%b %d %H:%M:%S %Y %Z')-datetime.utcnow()).days))" 2>/dev/null || echo 365)
+        # Days left on the old cert, minimum 365
+        enddate=$(openssl x509 -in "$f" -noout -enddate | cut -d= -f2)
+        days=$(python3 -I -c '
+        import sys
+        from datetime import datetime, timezone
+        end = datetime.strptime(sys.argv[1], "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
+        print(max(365, (end - datetime.now(timezone.utc)).days))
+        ' "$enddate" 2>/dev/null || echo 365)
 
-        # Generate new P-384 key and self-signed cert
-        openssl ecparam -name secp384r1 -genkey -noout -out "$keyfile"
-        openssl req -new -x509 -key "$keyfile" -sha384 -days "$days" -out "$f" -subj "$subj"
-        chmod 600 "$keyfile"
-        chmod 644 "$f"
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        umask 077
+        openssl ecparam -name secp384r1 -genkey -noout -out "$tmp/new.key"
+        # x509 -signkey keeps subject and extensions (SAN), swaps the public key, self-signs
+        openssl x509 -in "$f" -signkey "$tmp/new.key" -sha384 -days "$days" -out "$tmp/new.crt"
+
+        cp -p "$f" "${f}.bak.${stamp}"
+        cp -p "$keyfile" "${keyfile}.bak.${stamp}"
+        # cat keeps owner and mode of the existing files
+        cat "$tmp/new.key" > "$keyfile"
+        cat "$tmp/new.crt" > "$f"
+        echo "REGENERATED $f (key $keyfile, $days days)"
+      args:
+        executable: /bin/bash
       loop: "{{ _p256_self_signed.stdout_lines | default([]) }}"
       when: _p256_self_signed.stdout_lines | default([]) | length > 0
       register: _regen_result
+      changed_when: "'REGENERATED' in _regen_result.stdout"
 
     - name: Report regenerated certs
       ansible.builtin.debug:
-        msg: "Regenerated {{ _p256_self_signed.stdout_lines | default([]) | length }} self-signed P-256 cert(s) to P-384. Originals backed up with .bak.YYYYMMDD suffix. Restart dependent services manually."
+        msg: |
+          {% for r in _regen_result.results | default([]) %}
+          {{ r.stdout | default('') | trim }}
+          {% endfor %}
+          Originals backed up with .bak.YYYYMMDD suffix. Restart dependent services manually.
       when: _p256_self_signed.stdout_lines | default([]) | length > 0
 
 

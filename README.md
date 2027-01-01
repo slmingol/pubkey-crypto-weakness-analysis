@@ -69,9 +69,11 @@ Scans all Linux hosts and queries pfSense via REST API. Emits a JSON report.
 
 | Flag | Effect | Targets |
 |------|--------|---------|
+| `remove_ed25519_host_key=true` | Removes the Ed25519 host key if a P-521 ECDSA or RSA-3072+ host key exists. Clients see a new host key | All Linux |
+| `restrict_client_key_algos=true` | Drops `ssh-ed25519` from `PubkeyAcceptedAlgorithms`. **Blocks users with Ed25519 keys** | All Linux |
 | `apply_crypto_policy=true` | Sets system crypto policy to `FUTURE` | Fedora/RHEL only |
 | `update_openssl_config=true` | Adds MinProtocol + Curves to openssl.cnf | Debian/Ubuntu only |
-| `regenerate_self_signed=true` | Regenerates self-signed P-256 certs to P-384 (backs up originals) | All Linux |
+| `regenerate_self_signed=true` | Regenerates self-signed P-256 certs to P-384. Keeps subject and SAN. Finds the key by public key. Skips a cert with no matching key. Backs up originals. Does not restart services | All Linux |
 | `mitigate_pfsense=true` | Patches IPsec DH groups + OpenVPN curves via pfSense API v2 — **CAUTION: restarts tunnels** | pfSense |
 
 ---
