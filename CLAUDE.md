@@ -17,6 +17,7 @@ scripts/render_report.py   JSON report to one self-contained HTML page
 scripts/refresh_known_hosts.sh  client-side: replace stale host keys in known_hosts (runs piped from curl)
 scripts/verify_offers.py     make verify: handshake each host, list deprecated algorithms it still offers
 scripts/harden_macos.sh    run on a Mac: rekey, drop-in, and a handshake check (no Ansible)
+scripts/make_demo_screenshots.py  builds docs/img/*.png from made-up hosts (never from a real report)
 templates/                 sshd drop-in template
 Makefile                   short commands (make help); config.mk holds site settings (git-ignored)
 ```

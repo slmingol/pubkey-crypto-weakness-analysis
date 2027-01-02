@@ -110,17 +110,20 @@ for k, label in _DL:
 o.append('</table>')
 
 # ---- grouped findings
-o.append('<h2>Findings by type</h2><table><tr><th>Severity</th><th>Finding</th><th class="n">Hosts</th><th>Fix</th></tr>')
-for (sev, typ, det), g in grouped:
-    hs = sorted(set(g['hosts']))
-    twisty = (f'<details class="tw"><summary>{len(hs)} host{"s" if len(hs) != 1 else ""}</summary>'
-              f'<ul>{"".join("<li>" + e(x) + "</li>" for x in hs)}</ul></details>')
-    algos = ''
-    if g.get('items'):
-        parts = sorted(g['items'].items(), key=lambda kv: (-len(kv[1]), kv[0]))
-        algos = '<div class="hosts">' + e(', '.join(f'{a} ({len(hh)})' for a, hh in parts)) + '</div>'
-    o.append(f'<tr><td>{badge(sev)}</td><td>{e(det)}{algos}<div class="hosts">{e(typ)}</div>{twisty}</td><td class="n">{len(hs)}</td><td>{e(g["fix"])}</td></tr>')
-o.append('</table>')
+if not grouped:
+    o.append('<h2>Findings by type</h2><p>No findings.</p>')
+else:
+    o.append('<h2>Findings by type</h2><table><tr><th>Severity</th><th>Finding</th><th class="n">Hosts</th><th>Fix</th></tr>')
+    for (sev, typ, det), g in grouped:
+        hs = sorted(set(g['hosts']))
+        twisty = (f'<details class="tw"><summary>{len(hs)} host{"s" if len(hs) != 1 else ""}</summary>'
+                  f'<ul>{"".join("<li>" + e(x) + "</li>" for x in hs)}</ul></details>')
+        algos = ''
+        if g.get('items'):
+            parts = sorted(g['items'].items(), key=lambda kv: (-len(kv[1]), kv[0]))
+            algos = '<div class="hosts">' + e(', '.join(f'{a} ({len(hh)})' for a, hh in parts)) + '</div>'
+        o.append(f'<tr><td>{badge(sev)}</td><td>{e(det)}{algos}<div class="hosts">{e(typ)}</div>{twisty}</td><td class="n">{len(hs)}</td><td>{e(g["fix"])}</td></tr>')
+    o.append('</table>')
 
 # ---- host keys with no post-quantum replacement yet
 _hk = collections.defaultdict(set)

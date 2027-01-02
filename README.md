@@ -54,6 +54,24 @@ flowchart LR
 
 The audit never changes a host. Each host gets a temporary Python script in `/tmp`, and the audit removes it after the run.
 
+## What the report looks like
+
+`make report` writes one HTML file. It has a summary, the findings grouped by type with a collapsible host list for each, and a table of every host. These screenshots use made-up hosts on `example.lan`.
+
+**Before.** 12 hosts with the defaults most distros ship:
+
+<p align="center">
+  <img src="docs/img/report-before.png" alt="Audit report for 12 example hosts: 5 critical, 60 high and 43 medium findings" width="85%">
+</p>
+
+**After `make harden`.** The same hosts. The last section lists the host keys that NIST deprecates in Dec 2028 and that have no replacement yet:
+
+<p align="center">
+  <img src="docs/img/report-after.png" alt="Audit report for the same hosts after hardening: 0 findings" width="85%">
+</p>
+
+To rebuild the screenshots: `python3 -I scripts/make_demo_screenshots.py` (needs Chrome and ImageMagick).
+
 ## What it finds
 
 | Severity | Meaning | Examples |
