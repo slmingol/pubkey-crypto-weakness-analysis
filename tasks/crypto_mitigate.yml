@@ -78,7 +78,7 @@
           {{ '--p384' if (remove_p384_kex | default(false) | bool) else '' }}
           {{ '--classical-kex' if (remove_classical_kex | default(false) | bool) else '' }}
       register: _legacy
-      changed_when: "_legacy.stdout is search('^CHANGED$', multiline=True)"
+      changed_when: "_legacy.stdout is search('^CHANGED\\s*$', multiline=True)"
       check_mode: false
       when:
         - _py_minor is not unreachable

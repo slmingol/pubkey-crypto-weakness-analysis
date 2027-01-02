@@ -25,9 +25,17 @@ MEANING = {'critical': 'disallowed now', 'high': 'disallowed Dec 31, 2027', 'med
 groups = collections.OrderedDict()
 for h in hosts:
     for f in h['findings']:
-        key = (f['severity'], f['type'], f['detail'] if f['type'] != 'certificate' else f['detail'])
-        g = groups.setdefault(key, {'fix': f.get('fix', ''), 'hosts': []})
+        det = f['detail']
+        algo = None
+        # One row for all Dec 2028 key exchange findings. They share one fix.
+        if f['severity'] == 'medium' and f['type'] == 'sshd_kex':
+            det = 'Classical key exchange offered (acceptable through Dec 2028, then deprecated)'
+            algo = f.get('item')
+        key = (f['severity'], f['type'], det)
+        g = groups.setdefault(key, {'fix': f.get('fix', ''), 'hosts': [], 'items': collections.defaultdict(set)})
         g['hosts'].append(h['hostname'].split('.')[0])
+        if algo:
+            g['items'][algo].add(h['hostname'].split('.')[0])
 grouped = sorted(groups.items(), key=lambda kv: (SEV.index(kv[0][0]), -len(kv[1]['hosts']), kv[0][2]))
 
 def badge(s): return f'<span class="b {s}">{LABEL.get(s, s)}</span>'
@@ -107,7 +115,11 @@ for (sev, typ, det), g in grouped:
     hs = sorted(set(g['hosts']))
     twisty = (f'<details class="tw"><summary>{len(hs)} host{"s" if len(hs) != 1 else ""}</summary>'
               f'<ul>{"".join("<li>" + e(x) + "</li>" for x in hs)}</ul></details>')
-    o.append(f'<tr><td>{badge(sev)}</td><td>{e(det)}<div class="hosts">{e(typ)}</div>{twisty}</td><td class="n">{len(hs)}</td><td>{e(g["fix"])}</td></tr>')
+    algos = ''
+    if g.get('items'):
+        parts = sorted(g['items'].items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        algos = '<div class="hosts">' + e(', '.join(f'{a} ({len(hh)})' for a, hh in parts)) + '</div>'
+    o.append(f'<tr><td>{badge(sev)}</td><td>{e(det)}{algos}<div class="hosts">{e(typ)}</div>{twisty}</td><td class="n">{len(hs)}</td><td>{e(g["fix"])}</td></tr>')
 o.append('</table>')
 
 # ---- per host
