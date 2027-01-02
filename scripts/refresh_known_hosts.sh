@@ -21,6 +21,9 @@
 # "yes" to the first-connection prompt. The old file is saved as known_hosts.bak-<time>.
 #
 # Set KNOWN_HOSTS to use another file.
+#
+# It also runs straight from a download:
+#   curl -fsSL <url> | sh -s -- -n -d .example.lan
 
 set -u
 
@@ -65,13 +68,14 @@ fi
 TMP=$(mktemp); EX=$(mktemp); KEYFILE=$(mktemp)
 DONE=0; SKIP=0; REVIEW=0
 for h in $HOSTS; do
-  ssh-keyscan -T 5 "$h" 2>/dev/null | grep -E '^[^#]' > "$TMP"
+  # </dev/null everywhere: when the script runs as "curl ... | sh", its own text is on stdin.
+  ssh-keyscan -T 5 "$h" </dev/null 2>/dev/null | grep -E '^[^#]' > "$TMP"
   if [ ! -s "$TMP" ]; then
     # Some hosts refuse ssh-keyscan but answer a normal handshake. Let ssh record the key.
     rm -f "$KEYFILE"
     ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
         -o UserKnownHostsFile="$KEYFILE" -o GlobalKnownHostsFile=/dev/null -o HashKnownHosts=no \
-        "$h" true >/dev/null 2>&1
+        "$h" true </dev/null >/dev/null 2>&1
     [ -f "$KEYFILE" ] && grep -E '^[^#]' "$KEYFILE" > "$TMP"
   fi
   if [ ! -s "$TMP" ]; then
