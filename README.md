@@ -375,6 +375,8 @@ python3 -I scripts/audit_opnsense.py --env-file ~/path/to/opnsense.env    # the 
 
 If `OPNSENSE_HOST` starts with `http://`, the API does not use TLS, and the audit does not probe the web GUI. It puts a note in the report. Use the `https://` address to get the TLS findings.
 
+A new OPNsense serves its web GUI over plain HTTP. Then the API key and secret cross the network unencrypted. To fix it, set Protocol to HTTPS in System > Settings > Administration, choose a certificate, and save. If you change the setting from the shell instead (edit `<protocol>` in the `<webgui>` block of `/conf/config.xml`, then `configctl webgui restart`), also run `configctl filter reload`. The anti-lockout rule follows the GUI port only after the filter loads, and until then the new port is closed to the LAN. After the switch, change `OPNSENSE_HOST` to `https://`. The GUI certificate is self-signed, and the audit does not verify it.
+
 Tested against a real OPNsense 26.1 that has 1 certificate, no tunnels and no OpenVPN instances. The IPsec and OpenVPN checks ran only against a mock API.
 
 **Fix the firewall's own `sshd`.** OPNsense rewrites `sshd_config`, but the file starts with `Include /usr/local/etc/ssh/sshd_config.d/*.conf`, and OPNsense leaves that folder alone. So one drop-in file is enough, with no cron job:

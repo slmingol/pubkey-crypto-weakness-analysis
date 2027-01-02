@@ -116,6 +116,8 @@ def s_client(host, port, sni, *extra):
 
 
 def ok(out):
+    """Did the handshake work? Certificate check lines (self-signed, expired) do not count as a failure."""
+    out = '\n'.join(l for l in (out or '').splitlines() if not re.search(r'verify (error|return)|verification', l, re.I))
     return bool(out) and 'Cipher is (NONE)' not in out and 'alert' not in out.lower() and 'error' not in out.lower()
 
 

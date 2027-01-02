@@ -56,6 +56,7 @@ Makefile                   short commands (make help); config.mk holds site sett
 - The OPNsense play was tested only against a mock API.
 - `mitigate_pfsense` uses the pfSense API v2 plural list paths, `encryption[].dhgroup` for phase 1, and the list index `id` for OpenVPN. Tested only against a mock API (and read-only on a real firewall with no tunnels).
 - System crypto policies (Fedora): `FUTURE` still allows P-256 and Ed25519. Removing them needs a custom policy module and would break HTTPS to many sites. Not automated.
+- The TLS probe (`ok()` in `scripts/audit_pfsense.py`) ignores OpenSSL certificate-verification lines. A self-signed or expired certificate prints `verify error`, and the probe used to read that as a failed handshake and report nothing.
 - The audit decides whether a host key counts by asking the running sshd (`ssh-keyscan`), not by the key file alone.
 - No `authorized_keys` scanner yet.
 - `audit_opnsense.py` ran on a real OPNsense 26.1 with no tunnels. The IPsec and OpenVPN checks ran only against a mock API. An `http://` OPNSENSE_HOST skips the web GUI TLS probe.
