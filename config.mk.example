@@ -9,6 +9,13 @@ INVENTORY  = inventory/hosts
 # Host pattern for every run, for example to skip a group
 # TARGET = all:!kvm_devices
 
-# Report server
+# The flags "make harden" applies. This is the default.
+# Remove remove_classical_kex if a client can only do NIST or DH key exchange.
+# HARDEN_FLAGS = rekey_host_keys=true deploy_sshd_dropin=true remove_ed25519_host_key=true remove_classical_kex=true
+
+# Arguments for "make verify". Use this when you left out remove_classical_kex.
+# VERIFY_ARGS = --keep-classical-kex
+
+# Report server (make serve)
 # PORT = 8765
 # BIND = 127.0.0.1

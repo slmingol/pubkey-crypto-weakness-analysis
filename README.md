@@ -137,6 +137,36 @@ Everything else is opt-in. Add each flag with `-e "flag=true"`.
 > [!CAUTION]
 > The pfSense and OPNsense plays renegotiate VPN tunnels. The remote peer must accept the new DH group. The OPNsense play was tested only against a mock API. The software comes with no warranty.
 
+## Roll out the hardening
+
+`make harden` applies the full flag set that took the fleet to zero findings. `HARDEN_FLAGS` in the `Makefile` holds it, and you can override it in `config.mk`. It is:
+
+```
+rekey_host_keys=true deploy_sshd_dropin=true remove_ed25519_host_key=true remove_classical_kex=true
+```
+
+`remove_classical_kex` removes the NIST and DH key exchange fallbacks. A client that can only do those can no longer connect. Leave it out of `HARDEN_FLAGS` if you have such a client, and use `make verify VERIFY_ARGS=--keep-classical-kex`.
+
+Always repeat every flag on every run. The drop-in is rewritten each time, so a run with fewer flags takes the missing lines out. `make harden` does that for you.
+
+Go in this order:
+
+1. **Canary.** `make harden-plan LIMIT=<host>`, then `make harden LIMIT=<host>`, then `make verify LIMIT=<host>`. Keep a second SSH session open. Check that you can still log in.
+2. **The fleet.** `make harden LIMIT='all:!<last host>'`, then `make verify`.
+3. **The host you cannot lose.** Do it last, on its own: `make harden LIMIT=<host>`.
+4. **Audit.** `make audit`, then `make report`.
+
+`make verify` asks each host what it offers in an SSH handshake. It needs no login and no root, and it does not trust the audit. It lists any host that still offers a NIST or DH key exchange, `ssh-rsa`, an Ed25519 or P-256 host key algorithm, or a weak MAC. It exits 1 if any host does, or if a host cannot be reached.
+
+**Macs, and hosts that are not in the inventory.** Ansible cannot become root on a Mac over SSH, so run the script on the Mac:
+
+```bash
+sh scripts/harden_macos.sh --check     # shows what it would do. Needs no root
+sudo sh scripts/harden_macos.sh        # does it. Add --keep-nist-kex to keep the NIST and DH fallbacks
+```
+
+It replaces the host keys, writes the drop-in, and checks with a handshake to `127.0.0.1`. macOS starts `sshd` for each connection, so nothing needs a restart. macOS recreates a missing Ed25519 key file, so the script pins `HostKey` and removes the Ed25519 algorithm. Host keys change, so refresh `known_hosts` on your clients afterwards.
+
 ## Refresh known_hosts on your clients
 
 When host keys change, each client (laptop, workstation) shows "host identification has changed" or cannot connect. `scripts/refresh_known_hosts.sh` fixes that on the client. Run it there, not on the servers. It downloads and runs in one line.
@@ -171,6 +201,13 @@ The scan trusts what each host presents, the same as answering "yes" to the firs
 
 **Prerequisites:** `pip install ansible` (2.14 or later, for `ansible.builtin.*` names). Put your hosts in `inventory/hosts`, or point `INVENTORY` at your own. Keep secrets in `ansible-vault`.
 
+**SSH keys.** Ansible logs in with your normal SSH setup. If a host needs a key with a passphrase, load it into an agent first, or every host shows as unreachable:
+```bash
+ssh-agent -a ~/.ssh/agent.sock >/dev/null
+export SSH_AUTH_SOCK=~/.ssh/agent.sock
+ssh-add -t 8h ~/.ssh/YOUR_KEY          # -t gives the key a lifetime. Leave it out to keep the key loaded
+```
+
 ```bash
 cp config.mk.example config.mk   # set INVENTORY, VAULT_ARGS, TARGET (git-ignored)
 
@@ -179,6 +216,10 @@ make serve                       # 2. HTML report at http://127.0.0.1:8765/
 make plan LIMIT=host1.example    # 3. dry run on one host (--check --diff)
 make fix  LIMIT=host1.example    # 4. apply (default: remove DSA host keys)
 make fix  LIMIT=host1.example FLAGS='rekey_host_keys=true deploy_sshd_dropin=true'
+
+make harden-plan LIMIT=host1.example   # 5. dry run of the full hardening
+make harden      LIMIT=host1.example   # 6. canary: apply the full flag set to one host
+make verify      LIMIT=host1.example   # 7. handshake the host and list anything it still offers
 ```
 
 `make help` lists every target. Variables:

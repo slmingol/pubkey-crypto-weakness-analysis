@@ -15,6 +15,8 @@ scripts/crypto_audit.py     the audit, run on each host by the script module (Py
 scripts/harden_legacy.sh   the mitigation for hosts with Python older than 3.9 (POSIX sh)
 scripts/render_report.py   JSON report to one self-contained HTML page
 scripts/refresh_known_hosts.sh  client-side: replace stale host keys in known_hosts (runs piped from curl)
+scripts/verify_offers.py     make verify: handshake each host, list deprecated algorithms it still offers
+scripts/harden_macos.sh    run on a Mac: rekey, drop-in, and a handshake check (no Ansible)
 templates/                 sshd drop-in template
 Makefile                   short commands (make help); config.mk holds site settings (git-ignored)
 ```
@@ -30,6 +32,7 @@ Makefile                   short commands (make help); config.mk holds site sett
 - The audit runs `scripts/crypto_audit.py` with the `script` module, so a host needs only Python 3.6. Hosts without Python 3 go to `summary.hosts_skipped`; unreachable hosts go to `summary.hosts_unreachable`.
 - Ansible modules need Python 3.9 on the host. In the mitigation play, hosts below that run `scripts/harden_legacy.sh` through the `script` module instead, with the same flags. Keep the script and the play in step.
 - `ssh-rsa` (SHA-1) is a critical finding and the drop-in always removes it.
+- `make harden` holds the full flag set in `HARDEN_FLAGS`. Roll out canary, then fleet, then the host you cannot lose, and run `make verify` after each step. Repeat every flag each run, or the drop-in loses lines.
 - The default host pattern is `all`. Use `-e target_hosts='all:!group'` to exclude a group.
 
 ## Conventions

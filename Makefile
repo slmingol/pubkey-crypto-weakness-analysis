@@ -15,6 +15,11 @@ FLAGS      ?=
 PORT       ?= 8765
 BIND       ?= 127.0.0.1
 COLOR      ?= auto
+# The settings that got the fleet to zero findings. Override in config.mk.
+# Drop remove_classical_kex if a client can only do NIST or DH key exchange,
+# and then run "make verify VERIFY_ARGS=--keep-classical-kex".
+HARDEN_FLAGS ?= rekey_host_keys=true deploy_sshd_dropin=true remove_ed25519_host_key=true remove_classical_kex=true
+VERIFY_ARGS  ?=
 
 # ── colors ────────────────────────────────────────────────────────────────────
 ifeq ($(COLOR),always)
@@ -55,9 +60,11 @@ EV  = $(if $(TARGET),-e 'target_hosts=$(TARGET)') $(if $(FLAGS),-e '$(FLAGS)')
 AUDIT_CMD = $(AP) tasks/crypto_audit.yml $(LIM) $(EV)
 PLAN_CMD  = $(AP) tasks/crypto_mitigate.yml --check --diff $(LIM) $(EV)
 FIX_CMD   = $(AP) tasks/crypto_mitigate.yml $(LIM) $(EV)
+HARDEN_CMD = $(AP) tasks/crypto_mitigate.yml $(LIM) $(if $(TARGET),-e 'target_hosts=$(TARGET)') -e '$(HARDEN_FLAGS)' $(if $(FLAGS),-e '$(FLAGS)')
+VERIFY_PAT = $(if $(LIMIT),$(LIMIT),$(if $(TARGET),$(TARGET),all))
 
 .DEFAULT_GOAL := help
-.PHONY: help audit report serve plan fix lint dsa-hosts
+.PHONY: help audit report serve plan fix harden harden-plan verify lint dsa-hosts
 
 ##@ Audit
 audit: ## Read-only audit. Writes web/data/crypto_audit_report.json
@@ -77,6 +84,12 @@ serve: report ## Serve the HTML report (PORT=8765 BIND=127.0.0.1)
 dsa-hosts: ## List hosts the last audit found with a DSA host key
 	@python3 -I -c "import json; r=json.load(open('web/data/crypto_audit_report.json')); print(','.join(sorted(h['hostname'] for h in r['hosts'] if any(f['type']=='ssh_host_key' and f['severity']=='critical' for f in h['findings']))) or 'none')"
 
+verify: ## Handshake each host and list anything it still offers that it should not
+	$(call step,Verify,handshake every host and list anything still offered)
+	@names=$$(ansible '$(VERIFY_PAT)' -i $(INVENTORY) $(VAULT_ARGS) --list-hosts 2>/dev/null | tail -n +2 | tr -d ' '); \
+	  ansible-inventory -i $(INVENTORY) $(VAULT_ARGS) --list 2>/dev/null | python3 -I scripts/verify_offers.py $(VERIFY_ARGS) $$names \
+	  && $(call ok,Every host offers only what it should) || $(call fail,Verify)
+
 ##@ Mitigate
 plan: ## Dry run of the mitigation (--check --diff). Changes nothing
 	$(call step,Plan (dry run),$(PLAN_CMD))
@@ -86,6 +99,15 @@ fix: ## Apply the mitigation. Default: remove DSA host keys only
 	@printf '$(YELLOW)⚠  This changes hosts. Run "make plan" first.$(RESET)\n'
 	$(call step,Fix,$(FIX_CMD))
 	@$(FIX_CMD) && $(call ok,Fix applied. Next: make audit) || $(call fail,Fix)
+
+harden-plan: ## Dry run of "harden" (the full flag set). Changes nothing
+	$(call step,Harden plan (dry run),$(HARDEN_CMD) --check --diff)
+	@$(HARDEN_CMD) --check --diff && $(call ok,Dry run complete. Nothing changed) || $(call fail,Harden plan)
+
+harden: ## Apply the full hardening. Canary first: LIMIT=host, then make verify
+	@printf '$(YELLOW)⚠  This changes hosts and restarts sshd. Do one host first: make harden LIMIT=<host>$(RESET)\n'
+	$(call step,Harden,$(HARDEN_CMD))
+	@$(HARDEN_CMD) && $(call ok,Hardened. Next: make verify) || $(call fail,Harden)
 
 ##@ Utilities
 lint: ## Syntax-check both playbooks
@@ -103,7 +125,12 @@ help: ## Show this list
 	@printf '\n  $(BOLD)Usage$(RESET)  make $(CYAN)<target>$(RESET) $(DIM)[LIMIT=host,host] [FLAGS='"'"'flag=true ...'"'"'] [TARGET='"'"'all:!group'"'"']$(RESET)\n'
 	@awk -v b='$(BOLD)' -v m='$(MAGENTA)' -v c='$(CYAN)' -v r='$(RESET)' ' \
 	  /^##@ /{printf "\n  %s%s%s%s\n", b, m, substr($$0,5), r; next} \
-	  /^[a-z-]+:.*## /{split($$0,a,":.*## "); printf "    %s%-10s%s %s\n", c, a[1], r, a[2]}' $(MAKEFILE_LIST)
+	  /^[a-z-]+:.*## /{split($$0,a,":.*## "); printf "    %s%-12s%s %s\n", c, a[1], r, a[2]}' $(MAKEFILE_LIST)
+	@printf '\n  $(BOLD)Rollout order$(RESET)\n'
+	@printf '    1. make harden LIMIT=<canary host>   then   make verify LIMIT=<canary host>\n'
+	@printf '    2. make harden LIMIT='"'"'all:!<last host>'"'"'   then   make verify\n'
+	@printf '    3. the host you cannot lose last, then make audit\n'
+	@printf '    $(DIM)Macs and hosts outside the inventory: sudo sh scripts/harden_macos.sh$(RESET)\n'
 	@printf '\n  $(BOLD)Examples$(RESET)\n'
 	@printf '    $(DIM)make$(RESET) audit\n'
 	@printf '    $(DIM)make$(RESET) plan LIMIT=host1.example.com\n'
