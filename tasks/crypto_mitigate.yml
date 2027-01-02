@@ -13,6 +13,10 @@
 #                           algorithm when another host key exists) from the defaults. It keeps
 #                           post-quantum key exchange. Checks with sshd -T that it took effect.
 #   restrict_client_key_algos: With deploy_sshd_dropin, also refuses ssh-ed25519 login keys.
+#   remove_p384_kex       : With deploy_sshd_dropin, also removes ecdh-sha2-nistp384 key exchange
+#                           (deprecated Dec 2028). Fails a host that would keep no curve25519
+#                           or post-quantum key exchange. Keeps ecdh-sha2-nistp521 as a fallback.
+#                           Repeat the other flags on every run, or the drop-in is rewritten without them.
 #   remove_ed25519_host_key: Removes the Ed25519 host key if a P-521 ECDSA or RSA>=3072
 #                           host key exists. Clients see a new host key.
 #   apply_crypto_policy   : Fedora/RHEL only — sets crypto policy to FUTURE (RSA/DH minimum 3072,
@@ -256,12 +260,24 @@
     # sshd -T reads the config on disk. The removed algorithms must be gone.
     - name: Check that the drop-in took effect
       ansible.builtin.shell: |
-        sshd -T | grep -iE '^(kexalgorithms|macs) ' | grep -E 'ecdh-sha2-nistp256|hmac-sha1|umac-64' || true
+        sshd -T | grep -iE '^(kexalgorithms|macs) ' | grep -E 'ecdh-sha2-nistp256|hmac-sha1|umac-64{{ "|ecdh-sha2-nistp384" if (remove_p384_kex | default(false) | bool) else "" }}' || true
       register: _dropin_effect
       changed_when: false
       failed_when: _dropin_effect.stdout | length > 0
       when:
         - deploy_sshd_dropin | default(false) | bool
+        - not ansible_check_mode
+
+    # Never leave a host without a modern key exchange.
+    - name: Check that a modern key exchange is still offered
+      ansible.builtin.shell: |
+        sshd -T | grep -i '^kexalgorithms ' | grep -E 'curve25519-sha256|mlkem|sntrup'
+      register: _modern_kex
+      changed_when: false
+      failed_when: _modern_kex.rc != 0
+      when:
+        - deploy_sshd_dropin | default(false) | bool
+        - remove_p384_kex | default(false) | bool
         - not ansible_check_mode
 
 

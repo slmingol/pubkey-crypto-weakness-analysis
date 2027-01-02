@@ -115,6 +115,7 @@ Everything else is opt-in. Add each flag with `-e "flag=true"`.
 | `rekey_host_keys` | Regenerates a P-256 ECDSA host key as P-521 and an RSA host key under 3072 bits as RSA-4096, in place. Clients see new host keys | All Linux |
 | `deploy_sshd_dropin` | Adds `/etc/ssh/sshd_config.d/10-crypto-hardening.conf`. It removes `ecdh-sha2-nistp256`, SHA-1, MD5 and `umac-64` MACs from the OpenSSH defaults, and the P-256 host key algorithm when the host has another host key. It keeps post-quantum key exchange. It runs `sshd -T` to check the change took effect | All Linux |
 | `remove_ed25519_host_key` | Removes the Ed25519 host key if a P-521 ECDSA or RSA-3072+ host key exists. Clients see a new host key | All Linux |
+| `remove_p384_kex` | With `deploy_sshd_dropin`, also removes `ecdh-sha2-nistp384` key exchange. Fails a host that would be left with no curve25519 or post-quantum key exchange. Keeps `ecdh-sha2-nistp521` as a fallback. **Repeat the other drop-in flags on every run** | All Linux |
 | `restrict_client_key_algos` | With `deploy_sshd_dropin`, also refuses `ssh-ed25519` login keys. **Blocks users with Ed25519 keys** | All Linux |
 | `apply_crypto_policy` | Sets the system crypto policy to `FUTURE`. It raises the minimum RSA and DH size to 3072 bits and drops SHA-1 MACs and AES-128. It does **not** remove P-256 or Ed25519 | Fedora / RHEL |
 | `update_openssl_config` | Adds `MinProtocol` and `Curves` to `openssl.cnf` | Debian / Ubuntu |

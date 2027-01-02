@@ -4,8 +4,10 @@
 # and curve25519 stay available.
 # Needs OpenSSH 7.5 or later. A leading "-" marks the whole list as names to remove.
 
-# P-256 key exchange: disallowed Dec 31, 2027
-KexAlgorithms -ecdh-sha2-nistp256
+# P-256 key exchange: disallowed Dec 31, 2027.
+# P-384 key exchange (remove_p384_kex): deprecated Dec 31, 2028. ecdh-sha2-nistp521 stays as a
+# NIST-only fallback for clients that cannot use curve25519.
+KexAlgorithms -ecdh-sha2-nistp256{% if remove_p384_kex | default(false) | bool %},ecdh-sha2-nistp384{% endif %}
 
 # Weak MACs: SHA-1, MD5 and 64-bit tags
 MACs -hmac-sha1,hmac-sha1-etm@openssh.com,hmac-sha1-96,hmac-sha1-96-etm@openssh.com,hmac-md5,hmac-md5-etm@openssh.com,hmac-md5-96,hmac-md5-96-etm@openssh.com,umac-64@openssh.com,umac-64-etm@openssh.com
