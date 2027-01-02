@@ -87,7 +87,9 @@ if _p256: _parts.append(f'{len(_p256)} host(s) still have a P-256 ECDSA host key
 if _ed: _parts.append(f'{len(_ed)} host(s) still have an Ed25519 host key')
 if _parts:
     o.append(' and '.join(_parts) + '. NIST deprecates them now and disallows them on Dec 31 2027. ')
-o.append('Weak MACs (<code>hmac-sha1</code>, <code>umac-64</code>) rate Medium. The advisory does not name any MAC.</div>')
+if any(k[1] == 'sshd_mac' for k in groups):
+    o.append('Weak MACs (<code>hmac-sha1</code>, <code>umac-64</code>) rate Medium. The advisory does not name any MAC.')
+o.append('</div>')
 
 # ---- deadlines
 o.append('<h2>Deadlines</h2><table><tr><th>Date</th><th>What</th></tr>')
