@@ -18,6 +18,7 @@ scripts/serve_report.py     make serve: static server on IPv4 and IPv6 at once
 scripts/audit_pfsense.py    pfSense audit: certs, TLS on the wire, SSH, VPN. Runs on the controller, joins the report as a host
 scripts/pfsense_harden_sshd.sh  runs ON the firewall from cron: keeps sshd_config hardened after pfSense rewrites it
 scripts/pfsense_harden_tls.py   limit HAProxy SSL listeners to X25519MLKEM768:X25519 through the API (dry run by default)
+scripts/pfsense_harden_webgui.sh  runs ON the firewall from cron: keeps ssl_ecdh_curve in the web GUI nginx config
 scripts/refresh_known_hosts.sh  client-side: replace stale host keys in known_hosts (runs piped from curl)
 scripts/verify_offers.py     make verify: handshake each host, list deprecated algorithms it still offers
 scripts/harden_macos.sh    run on a Mac: rekey, drop-in, and a handshake check (no Ansible)

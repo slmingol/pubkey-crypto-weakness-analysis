@@ -330,7 +330,18 @@ python3 -I scripts/pfsense_harden_tls.py --env-file PFSENSE.ENV                 
 python3 -I scripts/pfsense_harden_tls.py --env-file PFSENSE.ENV --frontend NAME --apply            # one frontend
 ```
 
-Apply it to one frontend first and test real sites through it. Applying reloads HAProxy, which briefly drops connections to everything behind it. A client that supports neither group can no longer connect. To undo it, clear the "Advanced" field of the listen addresses in the frontend and apply. The web GUI has its own setting, which this script does not change.
+Apply it to one frontend first and test real sites through it. Applying reloads HAProxy, which briefly drops connections to everything behind it. A client that supports neither group can no longer connect. To undo it, clear the "Advanced" field of the listen addresses in the frontend and apply. The web GUI is not an HAProxy frontend. `scripts/pfsense_harden_webgui.sh` limits it the same way.
+
+**The web GUI.** pfSense writes the nginx config of the web GUI itself (`/var/etc/nginx-webConfigurator.conf`) on every boot and web GUI restart, and it has no hook for extra settings. `scripts/pfsense_harden_webgui.sh` runs on the firewall from cron every 5 minutes. It adds `ssl_ecdh_curve X25519MLKEM768:X25519;` when the line is missing, checks it with `nginx -t`, reloads nginx, tests that the GUI answers, and restores the old file if it does not. Install it like the `sshd` script:
+
+```bash
+ssh root@FIREWALL 'cat > /usr/local/sbin/pfsense_harden_webgui.sh && chmod 755 /usr/local/sbin/pfsense_harden_webgui.sh' < scripts/pfsense_harden_webgui.sh
+ssh root@FIREWALL '/usr/local/sbin/pfsense_harden_webgui.sh --check'    # dry run
+ssh root@FIREWALL '/usr/local/sbin/pfsense_harden_webgui.sh'             # apply. The API is served by this nginx. Keep a second SSH session open
+# then add a cron job every 5 minutes: Services > Cron, or POST /api/v2/services/cron/job
+```
+
+To undo it: remove the cron job and run `/etc/rc.restart_webgui`, which rewrites the file.
 
 The `mitigate_pfsense` flag still uses old API paths and does not work. Do not use it yet.
 
