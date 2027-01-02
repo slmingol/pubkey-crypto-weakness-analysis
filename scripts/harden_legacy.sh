@@ -8,6 +8,7 @@
 #   --remove-ed25519     remove the Ed25519 host key when a replacement key exists
 #   --dropin             add /etc/ssh/sshd_config.d/10-crypto-hardening.conf
 #   --p384               with --dropin, also remove ecdh-sha2-nistp384 key exchange
+#   --classical-kex      with --dropin, also remove nistp384, nistp521 and diffie-hellman-group* key exchange
 #   --check              print what it would do and change nothing
 #
 # Needs OpenSSH 7.5 or later for the drop-in ("-" prefix in algorithm lists).
@@ -15,7 +16,7 @@
 
 set -u
 
-CHECK=0; REKEY=0; DROPIN=0; RMED=0; P384=0
+CHECK=0; REKEY=0; DROPIN=0; RMED=0; P384=0; CLASSICAL=0
 for a in "$@"; do
   case "$a" in
     --check) CHECK=1 ;;
@@ -23,6 +24,7 @@ for a in "$@"; do
     --dropin) DROPIN=1 ;;
     --remove-ed25519) RMED=1 ;;
     --p384) P384=1 ;;
+    --classical-kex) CLASSICAL=1 ;;
     *) echo "ERROR: unknown option $a"; exit 1 ;;
   esac
 done
@@ -103,6 +105,7 @@ if [ "$DROPIN" = "1" ]; then
 
   KEX="-ecdh-sha2-nistp256"
   [ "$P384" = "1" ] && KEX="$KEX,ecdh-sha2-nistp384"
+  [ "$CLASSICAL" = "1" ] && KEX="-ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group*"
   # ssh-rsa signs with SHA-1 (disallowed now). rsa-sha2-256 and rsa-sha2-512 stay.
   HKA="ssh-rsa,ssh-rsa-cert-v01@openssh.com"
   [ "$OTHER" -gt 0 ] && HKA="$HKA,ecdsa-sha2-nistp256,ecdsa-sha2-nistp256-cert-v01@openssh.com"
@@ -155,6 +158,7 @@ if [ "$DROPIN" = "1" ]; then
     sshd -t || rollback "sshd -t failed"
     PATTERN='ecdh-sha2-nistp256|hmac-sha1|umac-64'
     [ "$P384" = "1" ] && PATTERN="$PATTERN|ecdh-sha2-nistp384"
+    [ "$CLASSICAL" = "1" ] && PATTERN="$PATTERN|ecdh-sha2-nistp384|ecdh-sha2-nistp521|diffie-hellman-group"
     LEFT=$(sshd -T | grep -iE '^(kexalgorithms|macs) ' | grep -E "$PATTERN")
     LEFT="$LEFT$(sshd -T | grep -i '^hostkeyalgorithms ' | cut -d' ' -f2 | tr ',' '\n' | grep -x 'ssh-rsa')"
     [ -z "$LEFT" ] || rollback "the drop-in did not take effect (sshd -T still lists removed algorithms)"

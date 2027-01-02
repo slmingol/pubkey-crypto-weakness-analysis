@@ -17,6 +17,10 @@
 #                           (deprecated Dec 2028). Fails a host that would keep no curve25519
 #                           or post-quantum key exchange. Keeps ecdh-sha2-nistp521 as a fallback.
 #                           Repeat the other flags on every run, or the drop-in is rewritten without them.
+#   remove_classical_kex  : With deploy_sshd_dropin, also removes ecdh-sha2-nistp384, ecdh-sha2-nistp521 and
+#                           the diffie-hellman-group* key exchanges (deprecated Dec 2028). Only curve25519
+#                           and post-quantum hybrids remain. Clients that support only NIST curves or DH
+#                           groups (some FIPS clients) can no longer connect.
 #   remove_ed25519_host_key: Removes the Ed25519 host key if a P-521 ECDSA or RSA>=3072
 #                           host key exists. Clients see a new host key.
 #   apply_crypto_policy   : Fedora/RHEL only — sets crypto policy to FUTURE (RSA/DH minimum 3072,
@@ -72,6 +76,7 @@
           {{ '--dropin' if (deploy_sshd_dropin | default(false) | bool) else '' }}
           {{ '--remove-ed25519' if (remove_ed25519_host_key | default(false) | bool) else '' }}
           {{ '--p384' if (remove_p384_kex | default(false) | bool) else '' }}
+          {{ '--classical-kex' if (remove_classical_kex | default(false) | bool) else '' }}
       register: _legacy
       changed_when: "_legacy.stdout is search('^CHANGED$', multiline=True)"
       check_mode: false
@@ -283,7 +288,7 @@
     # sshd -T reads the config on disk. The removed algorithms must be gone.
     - name: Check that the drop-in took effect
       ansible.builtin.shell: |
-        { sshd -T | grep -iE '^(kexalgorithms|macs) ' | grep -E 'ecdh-sha2-nistp256|hmac-sha1|umac-64{{ "|ecdh-sha2-nistp384" if (remove_p384_kex | default(false) | bool) else "" }}'
+        { sshd -T | grep -iE '^(kexalgorithms|macs) ' | grep -E 'ecdh-sha2-nistp256|hmac-sha1|umac-64{{ "|ecdh-sha2-nistp384" if ((remove_p384_kex | default(false) | bool) or (remove_classical_kex | default(false) | bool)) else "" }}{{ "|ecdh-sha2-nistp521|diffie-hellman-group" if (remove_classical_kex | default(false) | bool) else "" }}'
           sshd -T | grep -i '^hostkeyalgorithms ' | cut -d' ' -f2 | tr ',' '\n' | grep -x 'ssh-rsa'; } || true
       register: _dropin_effect
       changed_when: false
@@ -301,7 +306,7 @@
       failed_when: _modern_kex.rc != 0
       when:
         - deploy_sshd_dropin | default(false) | bool
-        - remove_p384_kex | default(false) | bool
+        - (remove_p384_kex | default(false) | bool) or (remove_classical_kex | default(false) | bool)
         - not ansible_check_mode
 
 

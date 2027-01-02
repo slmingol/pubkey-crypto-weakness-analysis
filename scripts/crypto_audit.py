@@ -15,7 +15,8 @@ DEPRECATED_CURVES = {'P-384', 'secp384r1', 'P-521', 'secp521r1'}
 WEAK_KEX    = {'diffie-hellman-group14-sha1', 'diffie-hellman-group1-sha1',
                'diffie-hellman-group-exchange-sha1'}  # disallowed NOW
 HIGH_KEX    = {'ecdh-sha2-nistp256'}   # P-256: disallowed Dec 2027
-MEDIUM_KEX  = {'ecdh-sha2-nistp384'}   # P-384: acceptable through Dec 2028
+MEDIUM_KEX  = {'ecdh-sha2-nistp384', 'ecdh-sha2-nistp521'}   # P-384, P-521: acceptable through Dec 2028
+DH_KEX_RE   = re.compile(r'diffie-hellman-group(14|15|16|17|18|-exchange)-sha(256|384|512)$')  # safe-prime DH
 WEAK_HKA    = {'ecdsa-sha2-nistp256', 'ssh-ed25519'}
 # MACs: the NIST advisory does not name any MAC. These are weak by general guidance,
 # so they rate medium (md5: high). Do not rate them critical.
@@ -137,10 +138,11 @@ if sshd_data['kex'] or sshd_data['hka'] or sshd_data['macs']:
             findings.append({'type': 'sshd_kex', 'severity': 'high',
                 'item': a, 'detail': f'Deprecated KexAlgorithm {a} (P-256, disallowed Dec 2027)',
                 'fix': 'Remove it with KexAlgorithms -ecdh-sha2-nistp256 (keeps the post-quantum hybrids and curve25519)'})
-        elif a in MEDIUM_KEX:
+        elif a in MEDIUM_KEX or DH_KEX_RE.match(a):
+            kind = {'ecdh-sha2-nistp384': 'P-384', 'ecdh-sha2-nistp521': 'P-521'}.get(a, 'safe-prime DH')
             findings.append({'type': 'sshd_kex', 'severity': 'medium',
-                'item': a, 'detail': f'KexAlgorithm {a} (P-384) acceptable through Dec 2028, then deprecated',
-                'fix': 'Prefer mlkem768x25519-sha256 or sntrup761x25519-sha512 (OpenSSH 9.0+ or 9.9+). Remove this one with KexAlgorithms -ecdh-sha2-nistp384 when every client supports a hybrid'})
+                'item': a, 'detail': f'KexAlgorithm {a} ({kind}) acceptable through Dec 2028, then deprecated',
+                'fix': 'Prefer mlkem768x25519-sha256 or sntrup761x25519-sha512 (OpenSSH 9.0+ or 9.9+). Remove classical key exchange with the remove_classical_kex flag once every client supports curve25519 or a hybrid'})
 
     for algo in sshd_data['hka']:
         a = algo.strip()
