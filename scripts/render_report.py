@@ -122,7 +122,7 @@ o.append('<h2>Host details</h2>')
 for h in hosts:
     keys = ', '.join(f'{k["algo"]}-{k["bits"]}' + (' (not offered by sshd)' if k.get('offered') is False else '') for k in h.get('ssh_keys', []))
     o.append(f'<details><summary><b>{e(h["hostname"])}</b> {badge("critical") + " " + str(h["critical_count"]) if h["critical_count"] else ""} {badge("high")} {h["high_count"]} {badge("medium")} {h["medium_count"]}</summary><div class="in">')
-    o.append(f'<p class="mut">{e(h.get("distribution","").strip())}. {e(h.get("openssl_version",""))}. Crypto policy: {e(h.get("crypto_policy") or "n/a")}. SSH host keys: {e(keys or "none found")}.</p>')
+    o.append(f'<p class="mut">{e(h.get("distribution","").strip())}. {e(h.get("openssl_version",""))}. Crypto policy: {e(h.get("crypto_policy") or "n/a")}. SSH host keys: {e(keys or "none found")}. Algorithms from: {e(h.get("sshd_source") or "unknown (no sshd data)")}.</p>')
     o.append('<table><tr><th>Severity</th><th>Type</th><th>Detail</th><th>Fix</th></tr>')
     for f in sorted(h['findings'], key=lambda f: (SEV.index(f['severity']), f['type'])):
         o.append(f'<tr><td>{badge(f["severity"])}</td><td>{e(f["type"])}</td><td>{e(f["detail"])}<div class="hosts">{e(f.get("item",""))}</div></td><td>{e(f.get("fix",""))}</td></tr>')
