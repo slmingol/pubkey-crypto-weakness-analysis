@@ -294,6 +294,7 @@ The HTML report has a summary, a findings table with a collapsible host list for
 It checks:
 - **Certificates and CAs** from the API: key type and size, curve, signature hash. A P-256 key is high. SHA-1 or RSA under 2048 bits is critical.
 - **TLS on the wire**, on the web GUI and on each HAProxy port that does SSL: the protocol versions and the key exchange groups it accepts. A P-256 group is high. P-384 and P-521 are medium. TLS 1.0 and 1.1 are high. This needs OpenSSL 3 (`OPENSSL=/path/to/openssl` if yours is older).
+- **HAProxy listeners by configuration**: an SSL listener with no `curves` bind option accepts P-256, P-384 and P-521. This reads the API, so it also covers listeners the controller cannot reach, such as an internet-facing frontend.
 - **SSH on the firewall**: key exchange, host key algorithms and MACs, from a handshake.
 - **OpenVPN servers and IPsec phase 1 and 2**: weak DH groups, curves and digests.
 

@@ -219,6 +219,16 @@ def main():
             if g in bad_dh:
                 findings.append(finding(bad_dh[g], 'ipsec', f'IPsec {p2.get("descr")}', f'IPsec phase 2 "{p2.get("descr")}" uses PFS group {g}', 'Use PFS group 20 or 21'))
 
+        # HAProxy SSL listeners with no "curves" restriction accept P-256, P-384 and P-521.
+        # This reads the configuration, so it also covers listeners the controller cannot reach.
+        for f in api.get('/services/haproxy/frontends') or []:
+            for i, ad in enumerate(f.get('a_extaddr') or []):
+                if ad.get('extaddr_ssl') and 'curves ' not in (ad.get('extaddr_advanced') or ''):
+                    where = ad.get('extaddr_custom') or ad.get('extaddr') or '?'
+                    findings.append(finding('high', 'haproxy_curves', f'HAProxy {f.get("name")} {where}:{ad.get("extaddr_port")}',
+                        f'HAProxy frontend "{f.get("name")}" listener {where}:{ad.get("extaddr_port")} has no curves restriction: it accepts P-256 (disallowed Dec 2027), P-384 and P-521 key exchange',
+                        'scripts/pfsense_harden_tls.py --frontend NAME --apply (adds the bind option "curves X25519MLKEM768:X25519")'))
+
         # TLS on the wire: the web GUI and each HAProxy port that does SSL
         ports = {web_port: 'web GUI'}
         for f in api.get('/services/haproxy/frontends') or []:
