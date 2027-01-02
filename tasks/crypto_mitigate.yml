@@ -241,7 +241,20 @@
       ansible.builtin.stat:
         path: /etc/ssh/ssh_host_ed25519_key
       register: _ed25519_present
-      when: deploy_sshd_dropin | default(false) | bool
+      when: (deploy_sshd_dropin | default(false) | bool) or (remove_ed25519_host_key | default(false) | bool)
+
+    # A HostKey line for a missing key makes sshd log "Unable to load host key".
+    - name: Comment out the HostKey line of the removed Ed25519 key
+      ansible.builtin.replace:
+        path: /etc/ssh/sshd_config
+        regexp: '^(\s*HostKey\s+[^#\n]*ssh_host_ed25519_key[^\n]*)$'
+        replace: '# removed by crypto hardening: \1'
+        backup: true
+        validate: 'sshd -t -f %s'
+      when:
+        - remove_ed25519_host_key | default(false) | bool
+        - not (_ed25519_present.stat.exists | default(true))
+      notify: restart sshd
 
     - name: Ensure sshd_config.d directory exists
       ansible.builtin.file:

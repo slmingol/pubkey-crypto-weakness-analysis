@@ -96,6 +96,20 @@ if [ "$RMED" = "1" ]; then
   fi
 fi
 
+# ── Leftover HostKey line for the removed Ed25519 key ────────────────────────
+# A HostKey line for a missing key makes sshd log "Unable to load host key".
+if [ "$RMED" = "1" ] && [ ! -f $DIR/ssh_host_ed25519_key ] && \
+   grep -qE '^[[:space:]]*HostKey[[:space:]]+[^#]*ssh_host_ed25519_key' $DIR/sshd_config; then
+  if [ "$CHECK" = "1" ]; then
+    say "WOULD: comment out the Ed25519 HostKey line in sshd_config"
+  else
+    cp -p $DIR/sshd_config $DIR/sshd_config.bak.crypto-hostkey
+    sed -i 's|^\([[:space:]]*HostKey[[:space:]][^#]*ssh_host_ed25519_key.*\)$|# removed by crypto hardening: \1|' $DIR/sshd_config
+    if sshd -t 2>/dev/null; then say "DONE: comment out the Ed25519 HostKey line in sshd_config"; CHANGED=1
+    else mv -f $DIR/sshd_config.bak.crypto-hostkey $DIR/sshd_config; say "ERROR: sshd_config did not validate. Restored."; exit 2; fi
+  fi
+fi
+
 # ── sshd_config drop-in (opt-in) ─────────────────────────────────────────────
 if [ "$DROPIN" = "1" ]; then
   OTHER=0

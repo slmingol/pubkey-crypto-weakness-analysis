@@ -122,6 +122,20 @@ for (sev, typ, det), g in grouped:
     o.append(f'<tr><td>{badge(sev)}</td><td>{e(det)}{algos}<div class="hosts">{e(typ)}</div>{twisty}</td><td class="n">{len(hs)}</td><td>{e(g["fix"])}</td></tr>')
 o.append('</table>')
 
+# ---- host keys with no post-quantum replacement yet
+_hk = collections.Counter()
+for h in hosts:
+    for k in h.get('ssh_keys', []):
+        if k.get('offered') is not False and k['algo'] in ('ECDSA', 'RSA'):
+            _hk[(k['algo'], k['bits'])] += 1
+if _hk:
+    o.append('<h2>Host keys with no replacement yet</h2>')
+    o.append('<p class="mut">These host keys are fine for now. NIST deprecates them on Dec 31, 2028. OpenSSH has no post-quantum host key type yet, so there is nothing to switch to. Check the OpenSSH release notes for one.</p>')
+    o.append('<table><tr><th>Host key</th><th class="n">Hosts</th><th>Status</th></tr>')
+    for (algo, bits), n in sorted(_hk.items(), key=lambda kv: (-kv[1], kv[0])):
+        o.append(f'<tr><td>{e(algo)}-{bits}</td><td class="n">{n}</td><td>Deprecated Dec 31, 2028</td></tr>')
+    o.append('</table>')
+
 # ---- per host
 o.append('<h2>Hosts</h2><table class="fx"><colgroup><col style="width:26%"><col style="width:26%"><col style="width:8%"><col style="width:8%"><col style="width:8%"><col style="width:24%"></colgroup><tr><th>Host</th><th>OS</th><th class="n">Crit</th><th class="n">High</th><th class="n">Med</th><th>Mix</th></tr>')
 for h in hosts:
