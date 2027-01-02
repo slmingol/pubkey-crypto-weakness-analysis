@@ -52,7 +52,7 @@ Makefile                   short commands (make help); config.mk holds site sett
 
 - Not automated: CA-signed TLS certs, user `authorized_keys`, ACME key type, Docker container certs, DNSSEC keys, OpenVPN curves on OPNsense (the API has no field), PQC migration.
 - The OPNsense play was tested only against a mock API.
-- `mitigate_pfsense` uses API paths that pfSense API v2 does not have. Fix the paths (plural for lists, `encryption[].dhgroup` for IPsec) before you use it. 
+- `mitigate_pfsense` uses the pfSense API v2 plural list paths, `encryption[].dhgroup` for phase 1, and the list index `id` for OpenVPN. Tested only against a mock API (and read-only on a real firewall with no tunnels).
 - System crypto policies (Fedora): `FUTURE` still allows P-256 and Ed25519. Removing them needs a custom policy module and would break HTTPS to many sites. Not automated.
 - The audit decides whether a host key counts by asking the running sshd (`ssh-keyscan`), not by the key file alone.
 - No OPNsense audit play yet. No `authorized_keys` scanner yet.

@@ -141,7 +141,7 @@ Everything else is opt-in. Add each flag with `-e "flag=true"`.
 | `apply_crypto_policy` | Sets the system crypto policy to `FUTURE`. It raises the minimum RSA and DH size to 3072 bits and drops SHA-1 MACs and AES-128. It does **not** remove P-256 or Ed25519 | Fedora / RHEL |
 | `update_openssl_config` | Adds `MinProtocol` and `Curves` to `openssl.cnf` | Debian / Ubuntu |
 | `regenerate_self_signed` | Regenerates self-signed P-256 certs as P-384. Keeps subject and SAN. Finds the key by public key. Skips a cert with no matching key. Backs up originals. Does not restart services | All Linux |
-| `mitigate_pfsense` | **Broken.** It uses API paths that pfSense API v2 does not have. Do not use it yet | pfSense |
+| `mitigate_pfsense` | Changes weak DH groups in IPsec phase 1 (`encryption[].dhgroup`) and phase 2 (`pfsgroup`) to group 20, and OpenVPN ECDH curves from P-256 to `secp384r1`. Then applies IPsec. Works with `--check`. Needs `pfsense_env_file` or `pfsense_host` and `pfsense_api_secret`. Tested against a mock API and read-only against a real firewall that has no tunnels. **Renegotiates tunnels** | pfSense API v2 |
 | `mitigate_opnsense` | Rewrites weak DH groups in IPsec IKE and ESP proposals to `ecp384`. Works with `--check`. **Renegotiates tunnels** | OPNsense 24.1+ |
 
 ### Before you run the mitigation
@@ -344,7 +344,7 @@ ssh root@FIREWALL '/usr/local/sbin/pfsense_harden_webgui.sh'             # apply
 
 To undo it: remove the cron job and run `/etc/rc.restart_webgui`, which rewrites the file.
 
-The `mitigate_pfsense` flag still uses old API paths and does not work. Do not use it yet.
+**The `mitigate_pfsense` flag** (IPsec and OpenVPN) uses the plural list paths and the `encryption[]` entries that pfSense API v2 has. It has not run against a real tunnel, because the test firewall has none. Run it with `--check` first: `ansible-playbook tasks/crypto_mitigate.yml --tags pfsense -e mitigate_pfsense=true -e pfsense_env_file=FILE --check`. It prints each change it would make. The remote peer must accept DH group 20, so change both ends together.
 
 </details>
 

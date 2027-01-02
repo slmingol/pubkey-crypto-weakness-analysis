@@ -526,140 +526,196 @@
   gather_facts: false
   tags: [pfsense]
 
+  vars:
+    # DH groups that NIST disallows now (1, 2, 5, 22, 23, 24) or deprecates (19 = P-256).
+    # Each one becomes group 20 (P-384).
+    _pf_weak_dh: [1, 2, 5, 19, 22, 23, 24]
+    _pf_weak_curves: [prime256v1, secp256r1, P-256, secp224r1, P-224]
+
   tasks:
     - name: Skip if not opted in
       ansible.builtin.meta: end_play
       when: not (mitigate_pfsense | default(false) | bool)
 
-    # ── IPsec Phase 1: patch disallowed/deprecated DH groups ─────────────────
-    - name: Fetch current IPsec Phase 1 entries
-      ansible.builtin.uri:
-        url: "{{ pfsense_host }}/api/v2/vpn/ipsec/phase1"
-        method: GET
-        headers:
-          x-api-key: "{{ pfsense_api_secret }}"
-        validate_certs: false
-        timeout: 15
-        status_code: [200]
-      register: _pfs_p1_current
+    # Credentials: a file with PFSENSE_HOST= and PFSENSE_API_SECRET= lines (pfsense_env_file),
+    # or the variables pfsense_host and pfsense_api_secret.
+    - name: Read the pfSense credentials file
+      ansible.builtin.set_fact:
+        _pf_env: "{{ lookup('ansible.builtin.file', pfsense_env_file | expanduser) }}"
+      when: pfsense_env_file is defined
+      no_log: true
 
-    - name: Patch Phase 1 entries with disallowed DH groups
+    - name: Set the pfSense API address and key
+      ansible.builtin.set_fact:
+        _pf_host: >-
+          {{ (_pf_env.splitlines() | select('match', '^(export )?PFSENSE_HOST=') | first
+              | regex_replace('^(export )?PFSENSE_HOST=', '') | trim | replace('"', '') | replace("'", ''))
+             if _pf_env is defined else pfsense_host }}
+        _pf_key: >-
+          {{ (_pf_env.splitlines() | select('match', '^(export )?PFSENSE_API_SECRET=') | first
+              | regex_replace('^(export )?PFSENSE_API_SECRET=', '') | trim | replace('"', '') | replace("'", ''))
+             if _pf_env is defined else pfsense_api_secret }}
+      no_log: true
+
+    # ── IPsec phase 1: the DH group is in each encryption[] entry ────────────
+    # Lists are plural paths. The singular paths return one object and need an id.
+    - name: Read the IPsec phase 1 entries
       ansible.builtin.uri:
-        url: "{{ pfsense_host }}/api/v2/vpn/ipsec/phase1"
+        url: "{{ _pf_host }}/api/v2/vpn/ipsec/phase1s"
+        headers:
+          x-api-key: "{{ _pf_key }}"
+        validate_certs: false
+        timeout: 20
+        return_content: true
+        status_code: [200]
+      register: _pf_p1
+      check_mode: false
+      no_log: true
+
+    - name: Plan the IPsec phase 1 changes
+      ansible.builtin.set_fact:
+        _pf_p1_plan: "{{ _pf_p1_plan | default([]) + [{'id': item.id, 'descr': item.descr | default('unnamed'), 'old': _old, 'encryption': (_new | from_json)}] }}"
+      vars:
+        _old: "{{ item.encryption | default([]) | map(attribute='dhgroup') | list }}"
+        _new: >-
+          {% set out = [] %}{% for e in (item.encryption | default([])) %}{% set _ = out.append((e | combine({'dhgroup': 20})) if ((e.dhgroup | int) in _pf_weak_dh) else e) %}{% endfor %}{{ out | to_json }}
+      loop: "{{ _pf_p1.json.data | default([]) }}"
+      loop_control:
+        label: "{{ item.descr | default(item.id) }}"
+      when: (_new | from_json) != (item.encryption | default([]))
+
+    - name: Patch the IPsec phase 1 entries
+      ansible.builtin.uri:
+        url: "{{ _pf_host }}/api/v2/vpn/ipsec/phase1"
         method: PATCH
         headers:
-          x-api-key: "{{ pfsense_api_secret }}"
-          Content-Type: application/json
+          x-api-key: "{{ _pf_key }}"
         body_format: json
         body:
           id: "{{ item.id }}"
-          dhgroup: 20
+          encryption: "{{ item.encryption }}"
         validate_certs: false
-        timeout: 30
+        timeout: 60
         status_code: [200]
-      loop: "{{ _pfs_p1_current.json.data | default([]) }}"
-      when:
-        - _pfs_p1_current.json is defined
-        - (item.dhgroup | string) in ['1', '2', '5', '19', '22', '23', '24']
-      register: _p1_patch_results
+      loop: "{{ _pf_p1_plan | default([]) }}"
+      loop_control:
+        label: "{{ item.descr }}"
+      register: _pf_p1_set
+      no_log: true
 
-    - name: Report Phase 1 patches
-      ansible.builtin.debug:
-        msg: "Patched Phase 1 ID {{ item.item.id }} ({{ item.item.descr | default('unnamed') }}): DH group {{ item.item.dhgroup }} -> 20 (P-384)"
-      loop: "{{ _p1_patch_results.results | default([]) }}"
-      when:
-        - _p1_patch_results.results is defined
-        - item.status is defined
-        - item.status == 200
-
-    # ── IPsec Phase 2: patch disallowed/deprecated PFS groups ────────────────
-    - name: Fetch current IPsec Phase 2 entries
+    # ── IPsec phase 2: pfsgroup is a top-level field ─────────────────────────
+    - name: Read the IPsec phase 2 entries
       ansible.builtin.uri:
-        url: "{{ pfsense_host }}/api/v2/vpn/ipsec/phase2"
-        method: GET
+        url: "{{ _pf_host }}/api/v2/vpn/ipsec/phase2s"
         headers:
-          x-api-key: "{{ pfsense_api_secret }}"
+          x-api-key: "{{ _pf_key }}"
         validate_certs: false
-        timeout: 15
+        timeout: 20
+        return_content: true
         status_code: [200]
-      register: _pfs_p2_current
+      register: _pf_p2
+      check_mode: false
+      no_log: true
 
-    - name: Patch Phase 2 entries with disallowed PFS groups
+    - name: Plan the IPsec phase 2 changes
+      ansible.builtin.set_fact:
+        _pf_p2_plan: "{{ _pf_p2_plan | default([]) + [{'id': item.id, 'descr': item.descr | default('unnamed'), 'old': item.pfsgroup | int}] }}"
+      loop: "{{ _pf_p2.json.data | default([]) }}"
+      loop_control:
+        label: "{{ item.descr | default(item.id) }}"
+      when: (item.pfsgroup | default(0) | int) in _pf_weak_dh
+
+    - name: Patch the IPsec phase 2 entries
       ansible.builtin.uri:
-        url: "{{ pfsense_host }}/api/v2/vpn/ipsec/phase2"
+        url: "{{ _pf_host }}/api/v2/vpn/ipsec/phase2"
         method: PATCH
         headers:
-          x-api-key: "{{ pfsense_api_secret }}"
-          Content-Type: application/json
+          x-api-key: "{{ _pf_key }}"
         body_format: json
         body:
           id: "{{ item.id }}"
           pfsgroup: 20
         validate_certs: false
-        timeout: 30
+        timeout: 60
         status_code: [200]
-      loop: "{{ _pfs_p2_current.json.data | default([]) }}"
-      when:
-        - _pfs_p2_current.json is defined
-        - (item.pfsgroup | string) in ['1', '2', '5', '19', '22', '23', '24']
-      register: _p2_patch_results
+      loop: "{{ _pf_p2_plan | default([]) }}"
+      loop_control:
+        label: "{{ item.descr }}"
+      register: _pf_p2_set
+      no_log: true
 
-    # ── Apply IPsec changes ───────────────────────────────────────────────────
-    - name: Apply IPsec configuration changes
+    - name: Apply the IPsec changes
       ansible.builtin.uri:
-        url: "{{ pfsense_host }}/api/v2/vpn/ipsec/apply"
+        url: "{{ _pf_host }}/api/v2/vpn/ipsec/apply"
         method: POST
         headers:
-          x-api-key: "{{ pfsense_api_secret }}"
-          Content-Type: application/json
+          x-api-key: "{{ _pf_key }}"
+        body_format: json
+        body: {}
+        validate_certs: false
+        timeout: 120
+        status_code: [200]
+      when: (_pf_p1_plan | default([]) | length > 0) or (_pf_p2_plan | default([]) | length > 0)
+      no_log: true
+
+    # ── OpenVPN: address a server by its list index "id", not by vpnid ───────
+    - name: Read the OpenVPN servers
+      ansible.builtin.uri:
+        url: "{{ _pf_host }}/api/v2/vpn/openvpn/servers"
+        headers:
+          x-api-key: "{{ _pf_key }}"
+        validate_certs: false
+        timeout: 20
+        return_content: true
+        status_code: [200]
+      register: _pf_ovpn
+      check_mode: false
+      no_log: true
+
+    - name: Plan the OpenVPN changes
+      ansible.builtin.set_fact:
+        _pf_ovpn_plan: "{{ _pf_ovpn_plan | default([]) + [{'id': item.id, 'descr': item.description | default('unnamed'), 'old': item.ecdh_curve}] }}"
+      loop: "{{ _pf_ovpn.json.data | default([]) }}"
+      loop_control:
+        label: "{{ item.description | default(item.id) }}"
+      when: (item.ecdh_curve | default('')) in _pf_weak_curves
+
+    - name: Patch the OpenVPN servers
+      ansible.builtin.uri:
+        url: "{{ _pf_host }}/api/v2/vpn/openvpn/server"
+        method: PATCH
+        headers:
+          x-api-key: "{{ _pf_key }}"
+        body_format: json
+        body:
+          id: "{{ item.id }}"
+          ecdh_curve: secp384r1
         validate_certs: false
         timeout: 60
         status_code: [200]
-      when: >-
-        (_p1_patch_results.results | default([]) | selectattr('status', 'defined') | selectattr('status', 'eq', 200) | list | length > 0) or
-        (_p2_patch_results.results | default([]) | selectattr('status', 'defined') | selectattr('status', 'eq', 200) | list | length > 0)
+      loop: "{{ _pf_ovpn_plan | default([]) }}"
+      loop_control:
+        label: "{{ item.descr }}"
+      register: _pf_ovpn_set
+      no_log: true
 
-    # ── OpenVPN: patch P-256 curves ───────────────────────────────────────────
-    - name: Fetch current OpenVPN server entries
-      ansible.builtin.uri:
-        url: "{{ pfsense_host }}/api/v2/vpn/openvpn/server"
-        method: GET
-        headers:
-          x-api-key: "{{ pfsense_api_secret }}"
-        validate_certs: false
-        timeout: 15
-        status_code: [200]
-      register: _pfs_ovpn_current
-
-    - name: Patch OpenVPN servers with P-256 ECDH curve
-      ansible.builtin.uri:
-        url: "{{ pfsense_host }}/api/v2/vpn/openvpn/server"
-        method: PATCH
-        headers:
-          x-api-key: "{{ pfsense_api_secret }}"
-          Content-Type: application/json
-        body_format: json
-        body:
-          id: "{{ item.vpnid | default(item.id) }}"
-          ecdh_curve: "secp384r1"
-        validate_certs: false
-        timeout: 30
-        status_code: [200]
-      loop: "{{ _pfs_ovpn_current.json.data | default([]) }}"
-      when:
-        - _pfs_ovpn_current.json is defined
-        - item.ecdh_curve | default('') in ['prime256v1', 'secp256r1', 'P-256', 'secp224r1', 'P-224']
-      register: _ovpn_patch_results
-
-    - name: Report pfSense mitigation summary
+    - name: Report the pfSense plan and result
       ansible.builtin.debug:
         msg: |
-          pfSense Mitigation Summary
-          ==========================
-          Phase 1 patched : {{ (_p1_patch_results.results | default([]) | selectattr('status','defined') | selectattr('status','eq',200) | list) | length }} entries (DH group -> 20/P-384)
-          Phase 2 patched : {{ (_p2_patch_results.results | default([]) | selectattr('status','defined') | selectattr('status','eq',200) | list) | length }} entries (PFS group -> 20/P-384)
-          OpenVPN patched : {{ (_ovpn_patch_results.results | default([]) | selectattr('status','defined') | selectattr('status','eq',200) | list) | length }} servers (curve -> secp384r1)
-          CAUTION: IPsec tunnels will renegotiate. Verify connectivity after run.
+          pfSense {{ 'plan (--check, nothing changed)' if ansible_check_mode else 'changes' }}
+          IPsec phase 1 : {{ _pf_p1_plan | default([]) | length }} changed
+          {% for c in _pf_p1_plan | default([]) %}
+            {{ c.descr }}: DH groups {{ c.old | join(',') }} -> {{ c.encryption | map(attribute='dhgroup') | join(',') }}
+          {% endfor %}
+          IPsec phase 2 : {{ _pf_p2_plan | default([]) | length }} changed (PFS group -> 20)
+          {% for c in _pf_p2_plan | default([]) %}
+            {{ c.descr }}: PFS group {{ c.old }} -> 20
+          {% endfor %}
+          OpenVPN       : {{ _pf_ovpn_plan | default([]) | length }} changed (ECDH curve -> secp384r1)
+          {% for c in _pf_ovpn_plan | default([]) %}
+            {{ c.descr }}: {{ c.old }} -> secp384r1
+          {% endfor %}
+          CAUTION: the remote peer must accept group 20. IPsec tunnels renegotiate. Verify them after the run.
 
 
 - name: "Crypto Mitigate - OPNsense IPsec (opt-in, CAUTION - renegotiates tunnels)"
