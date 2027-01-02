@@ -377,6 +377,15 @@ If `OPNSENSE_HOST` starts with `http://`, the API does not use TLS, and the audi
 
 A new OPNsense serves its web GUI over plain HTTP. Then the API key and secret cross the network unencrypted. To fix it, set Protocol to HTTPS in System > Settings > Administration, choose a certificate, and save. If you change the setting from the shell instead (edit `<protocol>` in the `<webgui>` block of `/conf/config.xml`, then `configctl webgui restart`), also run `configctl filter reload`. The anti-lockout rule follows the GUI port only after the filter loads, and until then the new port is closed to the LAN. After the switch, change `OPNSENSE_HOST` to `https://`. The GUI certificate is self-signed, and the audit does not verify it.
 
+**Limit the web GUI's TLS groups.** The web GUI is `lighttpd`. OPNsense generates its config, but the config includes `conf.d/*.conf`, and OPNsense leaves that folder alone. One drop-in is enough, with no cron job:
+
+```bash
+sh scripts/opnsense_harden_webgui.sh root@FIREWALL --check    # dry run: runs "lighttpd -tt" on a temp copy
+sh scripts/opnsense_harden_webgui.sh root@FIREWALL            # install, restart the web GUI, roll back if 443 stops answering
+```
+
+The GUI then accepts `X25519` only for key exchange, and TLS 1.2 still works for older clients. It offers no ML-KEM hybrid, because the OpenSSL in that `lighttpd` does not know the group, and an unknown group stops `lighttpd` from starting. The drop-in repeats the global cipher settings and the certificate paths, because a per-socket block replaces the global list. If a later OPNsense release changes them, update the copy in the script. To undo it, delete `conf.d/10-crypto-hardening.conf` and run `configctl webgui restart`.
+
 Tested against a real OPNsense 26.1 that has 1 certificate, no tunnels and no OpenVPN instances. The IPsec and OpenVPN checks ran only against a mock API.
 
 **Fix the firewall's own `sshd`.** OPNsense rewrites `sshd_config`, but the file starts with `Include /usr/local/etc/ssh/sshd_config.d/*.conf`, and OPNsense leaves that folder alone. So one drop-in file is enough, with no cron job:
