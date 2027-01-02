@@ -306,7 +306,31 @@ make audit PFSENSE_ENV=~/path/to/pfsense.env
 
 You can set `pfsense_host` and `pfsense_api_secret` as variables instead. Without credentials the audit prints "pfSense not audited".
 
-pfSense writes `/etc/ssh/sshd_config` itself, and it rewrites the file on a reboot or when you save the SSH settings. A manual edit is lost then, so the audit reports the firewall's `sshd` findings and does not fix them.
+**The firewall's own `sshd`.** pfSense writes `/etc/ssh/sshd_config` itself. It rewrites the file on a reboot and whenever you save the SSH settings, and the file has no `Include` line, so a manual edit does not last. `scripts/pfsense_harden_sshd.sh` handles that. It runs on the firewall from cron every 5 minutes:
+
+- It keeps only curve25519 and the post-quantum hybrids in `KexAlgorithms`.
+- It replaces the Ed25519 `HostKey` line with an ECDSA P-521 key. The RSA key stays.
+- It does nothing when the file is already right. Otherwise it checks the new file with `sshd -t`, reloads `sshd` with SIGHUP (so open sessions stay up), tests that `sshd` answers, and puts the old file back if not.
+
+Install it once. It needs `root` on the firewall and the API credentials:
+
+```bash
+ssh root@FIREWALL 'cat > /usr/local/sbin/pfsense_harden_sshd.sh && chmod 755 /usr/local/sbin/pfsense_harden_sshd.sh' < scripts/pfsense_harden_sshd.sh
+ssh root@FIREWALL '/usr/local/sbin/pfsense_harden_sshd.sh --check'     # prints what it would change
+ssh root@FIREWALL '/usr/local/sbin/pfsense_harden_sshd.sh'              # applies it. Keep a second SSH session open
+# then add a cron job every 5 minutes for that command: Services > Cron, or POST /api/v2/services/cron/job
+```
+
+The host key changes, so refresh `known_hosts` on your clients (see above). To undo it: remove the cron job, copy `/etc/ssh/sshd_config.pre-crypto` back, and run `pfSsh.php playback svc restart sshd`.
+
+**TLS key exchange on the firewall.** The web GUI and the HAProxy listeners accept P-256, P-384 and P-521 for key exchange next to the post-quantum hybrid. `scripts/pfsense_harden_tls.py` limits the HAProxy SSL listeners to `X25519MLKEM768` and `X25519` by adding a `curves` bind option through the API:
+
+```bash
+python3 -I scripts/pfsense_harden_tls.py --env-file PFSENSE.ENV                                   # dry run, every frontend
+python3 -I scripts/pfsense_harden_tls.py --env-file PFSENSE.ENV --frontend NAME --apply            # one frontend
+```
+
+Apply it to one frontend first and test real sites through it. Applying reloads HAProxy, which briefly drops connections to everything behind it. A client that supports neither group can no longer connect. To undo it, clear the "Advanced" field of the listen addresses in the frontend and apply. The web GUI has its own setting, which this script does not change.
 
 The `mitigate_pfsense` flag still uses old API paths and does not work. Do not use it yet.
 
