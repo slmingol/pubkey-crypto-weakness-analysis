@@ -59,7 +59,7 @@ th.n,td.n{text-align:right;font-variant-numeric:tabular-nums}table.fx{table-layo
 details{border:1px solid var(--line);border-radius:8px;margin:8px 0;background:var(--card)}summary{cursor:pointer;padding:9px 12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 details .in{padding:0 12px 10px}code{font:13px ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:0 4px;word-break:break-all}
 summary{list-style:none}summary::-webkit-details-marker{display:none}summary::before{content:'\\25B8';display:inline-block;width:1em;color:var(--mut)}details[open]>summary::before{content:'\\25BE'}
-.tw{border:0;background:none;margin:4px 0 0}.tw summary{padding:2px 0;font-size:13px;color:var(--mut)}.tw ul{margin:4px 0 2px;padding-left:22px;columns:3 170px;font-size:13px}.note{background:var(--card);border-left:4px solid var(--high);padding:10px 14px;border-radius:4px;margin:12px 0}.mut{color:var(--mut)}.hosts{font-size:13px;color:var(--mut)}
+.tw{border:0;background:none;margin:4px 0 0}.tw summary{padding:2px 0;font-size:13px;color:var(--mut)}.tw ul{margin:4px 0 2px;padding-left:22px;columns:3 170px;font-size:13px}.hn{flex:0 0 19em}.ct{flex:0 0 7.5em;white-space:nowrap}.ct.zero{opacity:.45}.note{background:var(--card);border-left:4px solid var(--high);padding:10px 14px;border-radius:4px;margin:12px 0}.mut{color:var(--mut)}.hosts{font-size:13px;color:var(--mut)}
 """
 
 o = []
@@ -123,17 +123,20 @@ for (sev, typ, det), g in grouped:
 o.append('</table>')
 
 # ---- host keys with no post-quantum replacement yet
-_hk = collections.Counter()
+_hk = collections.defaultdict(set)
 for h in hosts:
     for k in h.get('ssh_keys', []):
         if k.get('offered') is not False and k['algo'] in ('ECDSA', 'RSA'):
-            _hk[(k['algo'], k['bits'])] += 1
+            _hk[(k['algo'], k['bits'])].add(h['hostname'].split('.')[0])
 if _hk:
     o.append('<h2>Host keys with no replacement yet</h2>')
     o.append('<p class="mut">These host keys are fine for now. NIST deprecates them on Dec 31, 2028. OpenSSH has no post-quantum host key type yet, so there is nothing to switch to. Check the OpenSSH release notes for one.</p>')
     o.append('<table><tr><th>Host key</th><th class="n">Hosts</th><th>Status</th></tr>')
-    for (algo, bits), n in sorted(_hk.items(), key=lambda kv: (-kv[1], kv[0])):
-        o.append(f'<tr><td>{e(algo)}-{bits}</td><td class="n">{n}</td><td>Deprecated Dec 31, 2028</td></tr>')
+    for (algo, bits), hh in sorted(_hk.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        hl = sorted(hh)
+        tw = (f'<details class="tw"><summary>{len(hl)} host{"s" if len(hl) != 1 else ""}</summary>'
+              f'<ul>{"".join("<li>" + e(x) + "</li>" for x in hl)}</ul></details>')
+        o.append(f'<tr><td>{e(algo)}-{bits}{tw}</td><td class="n">{len(hl)}</td><td>Deprecated Dec 31, 2028</td></tr>')
     o.append('</table>')
 
 # ---- per host
@@ -149,7 +152,10 @@ o.append('</table>')
 o.append('<h2>Host details</h2>')
 for h in hosts:
     keys = ', '.join(f'{k["algo"]}-{k["bits"]}' + (' (not offered by sshd)' if k.get('offered') is False else '') for k in h.get('ssh_keys', []))
-    o.append(f'<details><summary><b>{e(h["hostname"])}</b> {badge("critical") + " " + str(h["critical_count"]) if h["critical_count"] else ""} {badge("high")} {h["high_count"]} {badge("medium")} {h["medium_count"]}</summary><div class="in">')
+    cells = ''.join(
+        f'<span class="ct{" zero" if not h[sv + "_count"] else ""}">{badge(sv)} {h[sv + "_count"]}</span>'
+        for sv in SEV)
+    o.append(f'<details><summary><b class="hn">{e(h["hostname"])}</b>{cells}</summary><div class="in">')
     o.append(f'<p class="mut">{e(h.get("distribution","").strip())}. {e(h.get("openssl_version",""))}. Crypto policy: {e(h.get("crypto_policy") or "n/a")}. SSH host keys: {e(keys or "none found")}. Algorithms from: {e(h.get("sshd_source") or "unknown (no sshd data)")}.</p>')
     o.append('<table><tr><th>Severity</th><th>Type</th><th>Detail</th><th>Fix</th></tr>')
     for f in sorted(h['findings'], key=lambda f: (SEV.index(f['severity']), f['type'])):

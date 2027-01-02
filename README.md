@@ -132,10 +132,40 @@ Everything else is opt-in. Add each flag with `-e "flag=true"`.
 2. Run `--check --diff` on one host.
 3. Apply to that host. Open a second SSH session first.
 4. Check that you can still log in, then roll out to the rest.
-5. If you used `rekey_host_keys` or `remove_ed25519_host_key`, update `known_hosts` on your clients. Host keys change.
+5. If you used `rekey_host_keys` or `remove_ed25519_host_key`, host keys change. Refresh `known_hosts` on your clients. See [Refresh known_hosts on your clients](#refresh-known_hosts-on-your-clients).
 
 > [!CAUTION]
 > The pfSense and OPNsense plays renegotiate VPN tunnels. The remote peer must accept the new DH group. The OPNsense play was tested only against a mock API. The software comes with no warranty.
+
+## Refresh known_hosts on your clients
+
+When host keys change, each client (laptop, workstation) shows "host identification has changed" or cannot connect. `scripts/refresh_known_hosts.sh` fixes that on the client. Run it there, not on the servers. It downloads and runs in one line.
+
+Dry run first. It scans the hosts and changes nothing:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/slmingol/pubkey-crypto-weakness-analysis/main/scripts/refresh_known_hosts.sh | sh -s -- -n -d .example.lan
+```
+
+Then run it for real. Use the same line without `-n`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/slmingol/pubkey-crypto-weakness-analysis/main/scripts/refresh_known_hosts.sh | sh -s -- -d .example.lan
+```
+
+Replace `.example.lan` with your domain. `-d SUFFIX` refreshes every host in `known_hosts` whose name ends in that suffix. To refresh named hosts instead, put their names at the end of the command. If your `known_hosts` is hashed, the suffix cannot match, so name the hosts.
+
+What it does:
+- It saves `known_hosts` as `known_hosts.bak-<time>` before any change.
+- It scans each host. Only if the scan works does it replace that host's entries. A host that does not answer keeps its old entries.
+- A host whose key of the **same type** changed is skipped and printed as `REVIEW`. That is what a man-in-the-middle looks like. Compare the fingerprint from the host itself with the one on the network, then add `-f` for that host:
+  ```bash
+  ssh root@HOST 'ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub'
+  ssh-keyscan -t rsa HOST 2>/dev/null | ssh-keygen -lf -
+  ```
+- A key type that the host no longer offers (for example Ed25519 after `remove_ed25519_host_key`) is replaced without a prompt.
+
+The scan trusts what each host presents, the same as answering "yes" to the first-connection prompt. Read the script before you run it on a client. It is short.
 
 ## Quick start
 

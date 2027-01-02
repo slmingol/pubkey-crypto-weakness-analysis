@@ -14,6 +14,7 @@ tasks/crypto_mitigate.yml  remediation, opt-in flags per play
 scripts/crypto_audit.py     the audit, run on each host by the script module (Python 3.6+)
 scripts/harden_legacy.sh   the mitigation for hosts with Python older than 3.9 (POSIX sh)
 scripts/render_report.py   JSON report to one self-contained HTML page
+scripts/refresh_known_hosts.sh  client-side: replace stale host keys in known_hosts (runs piped from curl)
 templates/                 sshd drop-in template
 Makefile                   short commands (make help); config.mk holds site settings (git-ignored)
 ```
