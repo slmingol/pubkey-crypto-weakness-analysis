@@ -14,11 +14,13 @@ tasks/crypto_mitigate.yml  remediation, opt-in flags per play
 scripts/crypto_audit.py     the audit, run on each host by the script module (Python 3.6+)
 scripts/harden_legacy.sh   the mitigation for hosts with Python older than 3.9 (POSIX sh)
 scripts/render_report.py   JSON report to one self-contained HTML page
+scripts/serve_report.py     make serve: static server on IPv4 and IPv6 at once
 scripts/refresh_known_hosts.sh  client-side: replace stale host keys in known_hosts (runs piped from curl)
 scripts/verify_offers.py     make verify: handshake each host, list deprecated algorithms it still offers
 scripts/harden_macos.sh    run on a Mac: rekey, drop-in, and a handshake check (no Ansible)
 scripts/make_demo_screenshots.py  builds docs/img/*.png from made-up hosts (never from a real report)
 templates/                 sshd drop-in template
+requirements.txt           ansible-core pin. make setup installs it into .venv (git-ignored)
 Makefile                   short commands (make help); config.mk holds site settings (git-ignored)
 ```
 

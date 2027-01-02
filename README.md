@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-yellow.svg"></a>
-  <img alt="Ansible 2.14+" src="https://img.shields.io/badge/ansible-2.14%2B-1a1a1a?logo=ansible&logoColor=white">
+  <img alt="ansible-core 2.22" src="https://img.shields.io/badge/ansible--core-2.22-1a1a1a?logo=ansible&logoColor=white">
   <img alt="NIST SP 800-131A Rev 3" src="https://img.shields.io/badge/NIST-SP%20800--131A%20Rev%203-0b5fa5">
   <img alt="Audit is read-only" src="https://img.shields.io/badge/audit-read--only-2da44e">
 </p>
@@ -217,7 +217,7 @@ The scan trusts what each host presents, the same as answering "yes" to the firs
 
 ## Quick start
 
-**Prerequisites:** `pip install ansible` (2.14 or later, for `ansible.builtin.*` names). Put your hosts in `inventory/hosts`, or point `INVENTORY` at your own. Keep secrets in `ansible-vault`.
+**Prerequisites:** `python3`, `ssh`, `make`. Run `make setup` once. It makes a `.venv` and installs `ansible-core` from `requirements.txt` (tested with 2.22). Every `make` command then uses it. Put your hosts in `inventory/hosts`, or point `INVENTORY` at your own. Keep secrets in `ansible-vault`.
 
 **SSH keys.** Ansible logs in with your normal SSH setup. If a host needs a key with a passphrase, load it into an agent first, or every host shows as unreachable:
 ```bash
@@ -227,10 +227,11 @@ ssh-add -t 8h ~/.ssh/YOUR_KEY          # -t gives the key a lifetime. Leave it o
 ```
 
 ```bash
+make setup                       # once: .venv with ansible-core
 cp config.mk.example config.mk   # set INVENTORY, VAULT_ARGS, TARGET (git-ignored)
 
 make audit                       # 1. read-only audit, writes web/data/crypto_audit_report.json
-make serve                       # 2. HTML report at http://127.0.0.1:8765/
+make serve                       # 2. HTML report at http://localhost:8765/ and your LAN address
 make plan LIMIT=host1.example    # 3. dry run on one host (--check --diff)
 make fix  LIMIT=host1.example    # 4. apply (default: remove DSA host keys)
 make fix  LIMIT=host1.example FLAGS='rekey_host_keys=true deploy_sshd_dropin=true'
@@ -248,7 +249,7 @@ make verify      LIMIT=host1.example   # 7. handshake the host and list anything
 | `FLAGS` | Extra variables, for example `'rekey_host_keys=true deploy_sshd_dropin=true'` |
 | `TARGET` | Host pattern for every run, for example `'all:!kvm_devices'` |
 | `INVENTORY`, `VAULT_ARGS` | Set once in `config.mk` |
-| `PORT`, `BIND` | Report server. To share it on your LAN: `make serve BIND=0.0.0.0` (no login, no TLS) |
+| `PORT`, `BIND` | Report server. `BIND='*'` (the default) listens on every address, IPv4 and IPv6, so `localhost` and your LAN address both work. Use `BIND=127.0.0.1` to keep it to this machine |
 
 <details>
 <summary><b>Plain <code>ansible-playbook</code> commands</b> (what <code>make</code> runs)</summary>

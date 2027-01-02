@@ -10,3 +10,4 @@ __pycache__/
 web/
 config.mk
 web.root-owned/
+.venv/

@@ -16,6 +16,7 @@ INVENTORY  = inventory/hosts
 # Arguments for "make verify". Use this when you left out remove_classical_kex.
 # VERIFY_ARGS = --keep-classical-kex
 
-# Report server (make serve)
+# Report server (make serve). BIND '*' listens on 0.0.0.0 and :: (IPv4 and IPv6).
+# Use 0.0.0.0 for IPv4 only, or 127.0.0.1 for this machine only.
 # PORT = 8765
-# BIND = 127.0.0.1
+# BIND = *

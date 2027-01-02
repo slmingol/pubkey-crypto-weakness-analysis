@@ -1,0 +1,4 @@
+# Python packages for the playbooks. "make setup" installs them into .venv.
+# Tested with ansible-core 2.22. Nothing else is needed: the scripts use only the
+# standard library, and the playbooks use only ansible.builtin modules.
+ansible-core>=2.22,<2.23

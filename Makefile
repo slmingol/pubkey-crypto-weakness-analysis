@@ -7,13 +7,18 @@
 
 -include config.mk
 
+# Use the tools from .venv when "make setup" has made it.
+ifneq ($(wildcard .venv/bin/ansible-playbook),)
+  export PATH := $(CURDIR)/.venv/bin:$(PATH)
+endif
+
 INVENTORY  ?= inventory/hosts
 VAULT_ARGS ?=
 TARGET     ?=
 LIMIT      ?=
 FLAGS      ?=
 PORT       ?= 8765
-BIND       ?= 127.0.0.1
+BIND       ?= *
 COLOR      ?= auto
 # The settings that got the fleet to zero findings. Override in config.mk.
 # Drop remove_classical_kex if a client can only do NIST or DH key exchange,
@@ -64,7 +69,7 @@ HARDEN_CMD = $(AP) tasks/crypto_mitigate.yml $(LIM) $(if $(TARGET),-e 'target_ho
 VERIFY_PAT = $(if $(LIMIT),$(LIMIT),$(if $(TARGET),$(TARGET),all))
 
 .DEFAULT_GOAL := help
-.PHONY: help audit report serve plan fix harden harden-plan verify lint dsa-hosts
+.PHONY: help setup audit report serve plan fix harden harden-plan verify lint dsa-hosts
 
 ##@ Audit
 audit: ## Read-only audit. Writes web/data/crypto_audit_report.json
@@ -75,11 +80,10 @@ report: ## Build web/crypto_audit_report.html from the last audit
 	$(call step,Report,python3 -I scripts/render_report.py)
 	@python3 -I scripts/render_report.py && mkdir -p web/public && cp web/crypto_audit_report.html web/public/index.html && $(call ok,Report built. A running make serve shows it now) || $(call fail,Report)
 
-serve: report ## Serve the HTML report (PORT=8765 BIND=127.0.0.1)
+serve: report ## Serve the HTML report on all addresses, IPv4 and IPv6 (PORT=8765 BIND='*')
 	@mkdir -p web/public && cp web/crypto_audit_report.html web/public/index.html
-	@printf '$(BOLD)$(CYAN)▶ Serving$(RESET)  $(ULINE)$(BLUE)http://$(if $(filter 0.0.0.0,$(BIND)),<this-host>,$(BIND)):$(PORT)/$(RESET)  $(DIM)(Ctrl-C to stop)$(RESET)\n'
-	@if [ "$(BIND)" = "0.0.0.0" ]; then printf '$(YELLOW)⚠  Open to your whole network. No login and no TLS.$(RESET)\n\n'; else printf '\n'; fi
-	@python3 -I -m http.server $(PORT) --bind $(BIND) --directory web/public
+	@printf '$(BOLD)$(CYAN)▶ Serving$(RESET)\n'
+	@python3 -I scripts/serve_report.py --bind '$(BIND)' --port $(PORT) --directory web/public
 
 dsa-hosts: ## List hosts the last audit found with a DSA host key
 	@python3 -I -c "import json; r=json.load(open('web/data/crypto_audit_report.json')); print(','.join(sorted(h['hostname'] for h in r['hosts'] if any(f['type']=='ssh_host_key' and f['severity']=='critical' for f in h['findings']))) or 'none')"
@@ -110,6 +114,12 @@ harden: ## Apply the full hardening. Canary first: LIMIT=host, then make verify
 	@$(HARDEN_CMD) && $(call ok,Hardened. Next: make verify) || $(call fail,Harden)
 
 ##@ Utilities
+setup: ## Make .venv and install ansible-core (see requirements.txt)
+	$(call step,Setup,python3 -m venv .venv && .venv/bin/pip install -r requirements.txt)
+	@for t in python3 ssh ssh-keyscan; do command -v $$t >/dev/null || { printf '$(RED)✖ missing tool: %s$(RESET)\n' $$t; exit 1; }; done
+	@python3 -m venv .venv && .venv/bin/pip install --quiet --upgrade pip && .venv/bin/pip install --quiet -r requirements.txt \
+	  && printf '\n' && .venv/bin/ansible --version | head -1 && $(call ok,Ready. make commands now use .venv) || $(call fail,Setup)
+
 lint: ## Syntax-check both playbooks
 	$(call step,Lint,ansible-playbook --syntax-check tasks/*.yml)
 	@$(AP) tasks/crypto_audit.yml --syntax-check >/dev/null && $(AP) tasks/crypto_mitigate.yml --syntax-check >/dev/null \
