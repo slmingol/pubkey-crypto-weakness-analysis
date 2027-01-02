@@ -11,6 +11,8 @@ inventory/hosts            example inventory (placeholders)
 group_vars/all/vars.yml    API credential placeholders (no secrets)
 tasks/crypto_audit.yml     read-only audit, writes web/data/crypto_audit_report.json
 tasks/crypto_mitigate.yml  remediation, opt-in flags per play
+scripts/crypto_audit.py     the audit, run on each host by the script module (Python 3.6+)
+scripts/harden_legacy.sh   the mitigation for hosts with Python older than 3.9 (POSIX sh)
 scripts/render_report.py   JSON report to one self-contained HTML page
 templates/                 sshd drop-in template
 Makefile                   short commands (make help); config.mk holds site settings (git-ignored)
@@ -18,13 +20,15 @@ Makefile                   short commands (make help); config.mk holds site sett
 
 ## Design
 
-- `crypto_audit.yml` has 3 plays: Linux hosts (an embedded Python script prints JSON between `__CRYPTOJSON__` markers), pfSense over its REST API, and a report play on localhost.
+- `crypto_audit.yml` has 3 plays: Linux hosts (`scripts/crypto_audit.py` prints JSON between `__CRYPTOJSON__` markers), pfSense over its REST API, and a report play on localhost.
 - `crypto_mitigate.yml` has 6 plays: SSH (default: remove DSA host keys; opt-in `rekey_host_keys`, `remove_ed25519_host_key`, `deploy_sshd_dropin`), crypto policy, OpenSSL config, self-signed certs, pfSense, OPNsense. The other 5 are opt-in (`apply_crypto_policy`, `update_openssl_config`, `regenerate_self_signed`, `mitigate_pfsense`, `mitigate_opnsense`).
 - Severity: `critical` = disallowed now, `high` = disallowed Dec 31 2027, `medium` = deprecated Dec 31 2028. Weak MACs rate medium because the advisory does not name any MAC.
 - Plays that run on `localhost` set `become: false`. Otherwise an inventory with `ansible_become=yes` creates the report files as root.
 - The sshd drop-in only removes algorithms from the defaults (`KexAlgorithms -a,b`). One leading `-` marks the whole list. Never write `-a,-b`.
 - Read-only probe tasks set `check_mode: false` so `--check` still works. `raw` and `shell` tasks are skipped in check mode otherwise.
-- Hosts with Python older than 3.9 are skipped and listed under `summary.hosts_skipped`.
+- The audit runs `scripts/crypto_audit.py` with the `script` module, so a host needs only Python 3.6. Hosts without Python 3 go to `summary.hosts_skipped`; unreachable hosts go to `summary.hosts_unreachable`.
+- Ansible modules need Python 3.9 on the host. In the mitigation play, hosts below that run `scripts/harden_legacy.sh` through the `script` module instead, with the same flags. Keep the script and the play in step.
+- `ssh-rsa` (SHA-1) is a critical finding and the drop-in always removes it.
 - The default host pattern is `all`. Use `-e target_hosts='all:!group'` to exclude a group.
 
 ## Conventions

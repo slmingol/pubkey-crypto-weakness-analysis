@@ -11,12 +11,13 @@ KexAlgorithms -ecdh-sha2-nistp256{% if remove_p384_kex | default(false) | bool %
 
 # Weak MACs: SHA-1, MD5 and 64-bit tags
 MACs -hmac-sha1,hmac-sha1-etm@openssh.com,hmac-sha1-96,hmac-sha1-96-etm@openssh.com,hmac-md5,hmac-md5-etm@openssh.com,hmac-md5-96,hmac-md5-96-etm@openssh.com,umac-64@openssh.com,umac-64-etm@openssh.com
-{% set _hk = [] %}
+{% set _hk = ['ssh-rsa', 'ssh-rsa-cert-v01@openssh.com'] %}
 {% if _drop_p256_hostkey | default(false) | bool %}{% set _ = _hk.extend(['ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp256-cert-v01@openssh.com']) %}{% endif %}
 {% if _drop_ed25519_alg | default(false) | bool %}{% set _ = _hk.extend(['ssh-ed25519', 'ssh-ed25519-cert-v01@openssh.com']) %}{% endif %}
 {% if _hk %}
 
-# Host key algorithms disallowed Dec 31, 2027 (P-256 ECDSA, Ed25519).
+# ssh-rsa signs with SHA-1 (disallowed now). rsa-sha2-256 and rsa-sha2-512 stay.
+# P-256 ECDSA and Ed25519 are disallowed Dec 31, 2027.
 # This host keeps at least one other host key, so clients can still verify it.
 HostKeyAlgorithms -{{ _hk | join(',') }}
 {% endif %}

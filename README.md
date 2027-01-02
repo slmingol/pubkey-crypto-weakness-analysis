@@ -72,7 +72,7 @@ Weak MACs rate `medium` because the advisory does not name any MAC.
 
 **Checks on pfSense (REST API):** IPsec Phase 1 and Phase 2 DH groups, OpenVPN ECDH curves.
 
-Hosts with Python older than 3.9 are skipped and listed in the report under `summary.hosts_skipped`.
+The audit needs Python 3.6 or later on each host. A host with no Python 3 is listed under `summary.hosts_skipped`. An unreachable host is listed under `summary.hosts_unreachable`.
 
 <details>
 <summary><b>NIST transition timeline</b> (affected algorithms and replacements)</summary>
@@ -105,6 +105,8 @@ Hosts with Python older than 3.9 are skipped and listed in the report under `sum
 </details>
 
 ## What it fixes
+
+Hosts with Python older than 3.9 cannot run Ansible modules, so `scripts/harden_legacy.sh` does the same changes there. It runs through the same flags and supports `--check`.
 
 `tasks/crypto_mitigate.yml` does one thing by default: it removes DSA host keys (disallowed now). It skips a host whose `sshd_config` still names the key. It does not restart `sshd`, because `sshd` does not load DSA keys.
 

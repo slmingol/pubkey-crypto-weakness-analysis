@@ -61,6 +61,29 @@
       become: false
       check_mode: false
 
+    # Hosts with Python older than 3.9 cannot run Ansible modules. A shell script
+    # does the same hardening there. It handles --check itself.
+    - name: Harden a host with old Python using a shell script
+      ansible.builtin.script:
+        cmd: >-
+          {{ playbook_dir }}/../scripts/harden_legacy.sh
+          {{ '--check' if ansible_check_mode else '' }}
+          {{ '--rekey' if (rekey_host_keys | default(false) | bool) else '' }}
+          {{ '--dropin' if (deploy_sshd_dropin | default(false) | bool) else '' }}
+          {{ '--remove-ed25519' if (remove_ed25519_host_key | default(false) | bool) else '' }}
+          {{ '--p384' if (remove_p384_kex | default(false) | bool) else '' }}
+      register: _legacy
+      changed_when: "_legacy.stdout is search('^CHANGED$', multiline=True)"
+      check_mode: false
+      when:
+        - _py_minor is not unreachable
+        - (_py_minor.stdout | default('') | regex_search('[0-9]+') | default('0') | int) < 9
+
+    - name: Show what the script did
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ _legacy.stdout_lines | default([]) }}"
+      when: _legacy is not skipped
+
     - name: Skip hosts with Python older than 3.9
       ansible.builtin.meta: end_host
       when: (_py_minor.stdout | regex_search('[0-9]+') | default('0') | int) < 9
@@ -260,7 +283,8 @@
     # sshd -T reads the config on disk. The removed algorithms must be gone.
     - name: Check that the drop-in took effect
       ansible.builtin.shell: |
-        sshd -T | grep -iE '^(kexalgorithms|macs) ' | grep -E 'ecdh-sha2-nistp256|hmac-sha1|umac-64{{ "|ecdh-sha2-nistp384" if (remove_p384_kex | default(false) | bool) else "" }}' || true
+        { sshd -T | grep -iE '^(kexalgorithms|macs) ' | grep -E 'ecdh-sha2-nistp256|hmac-sha1|umac-64{{ "|ecdh-sha2-nistp384" if (remove_p384_kex | default(false) | bool) else "" }}'
+          sshd -T | grep -i '^hostkeyalgorithms ' | cut -d' ' -f2 | tr ',' '\n' | grep -x 'ssh-rsa'; } || true
       register: _dropin_effect
       changed_when: false
       failed_when: _dropin_effect.stdout | length > 0

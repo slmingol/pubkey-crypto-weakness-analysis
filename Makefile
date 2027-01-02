@@ -46,7 +46,10 @@ fail = { printf '\n$(BOLD)$(RED)✖ $(1) failed$(RESET)\n'; exit 1; }
 # ── commands ──────────────────────────────────────────────────────────────────
 AP  = ansible-playbook -i $(INVENTORY) $(VAULT_ARGS)
 # --limit also limits the localhost plays (report, firewalls), so add localhost back.
-LIM = $(if $(LIMIT),--limit 'localhost:$(LIMIT)')
+# A comma list ("a,b") joins with a comma. A pattern with ":" ("all:!a") joins with ":".
+COMMA := ,
+LIMSEP = $(if $(findstring :,$(LIMIT)),:,$(COMMA))
+LIM = $(if $(LIMIT),--limit 'localhost$(LIMSEP)$(LIMIT)')
 EV  = $(if $(TARGET),-e 'target_hosts=$(TARGET)') $(if $(FLAGS),-e '$(FLAGS)')
 
 AUDIT_CMD = $(AP) tasks/crypto_audit.yml $(LIM) $(EV)
