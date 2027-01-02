@@ -15,6 +15,7 @@ scripts/crypto_audit.py     the audit, run on each host by the script module (Py
 scripts/harden_legacy.sh   the mitigation for hosts with Python older than 3.9 (POSIX sh)
 scripts/render_report.py   JSON report to one self-contained HTML page
 scripts/serve_report.py     make serve: static server on IPv4 and IPv6 at once
+scripts/audit_pfsense.py    pfSense audit: certs, TLS on the wire, SSH, VPN. Runs on the controller, joins the report as a host
 scripts/refresh_known_hosts.sh  client-side: replace stale host keys in known_hosts (runs piped from curl)
 scripts/verify_offers.py     make verify: handshake each host, list deprecated algorithms it still offers
 scripts/harden_macos.sh    run on a Mac: rekey, drop-in, and a handshake check (no Ansible)
@@ -48,6 +49,7 @@ Makefile                   short commands (make help); config.mk holds site sett
 
 - Not automated: CA-signed TLS certs, user `authorized_keys`, ACME key type, Docker container certs, DNSSEC keys, OpenVPN curves on OPNsense (the API has no field), PQC migration.
 - The OPNsense play was tested only against a mock API.
+- `mitigate_pfsense` uses API paths that pfSense API v2 does not have. Fix the paths (plural for lists, `encryption[].dhgroup` for IPsec) before you use it. The firewall's own sshd is not fixed: pfSense rewrites sshd_config.
 - System crypto policies (Fedora): `FUTURE` still allows P-256 and Ed25519. Removing them needs a custom policy module and would break HTTPS to many sites. Not automated.
 - The audit decides whether a host key counts by asking the running sshd (`ssh-keyscan`), not by the key file alone.
 - No OPNsense audit play yet. No `authorized_keys` scanner yet.

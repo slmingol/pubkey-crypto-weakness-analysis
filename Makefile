@@ -25,6 +25,8 @@ COLOR      ?= auto
 # and then run "make verify VERIFY_ARGS=--keep-classical-kex".
 HARDEN_FLAGS ?= rekey_host_keys=true deploy_sshd_dropin=true remove_ed25519_host_key=true remove_classical_kex=true
 VERIFY_ARGS  ?=
+# A file with PFSENSE_HOST= and PFSENSE_API_SECRET= lines. Turns on the pfSense audit.
+PFSENSE_ENV  ?=
 
 # ── colors ────────────────────────────────────────────────────────────────────
 ifeq ($(COLOR),always)
@@ -54,7 +56,7 @@ ok   = { printf '\n$(BOLD)$(GREEN)✔ $(1)$(RESET)\n'; }
 fail = { printf '\n$(BOLD)$(RED)✖ $(1) failed$(RESET)\n'; exit 1; }
 
 # ── commands ──────────────────────────────────────────────────────────────────
-AP  = ansible-playbook -i $(INVENTORY) $(VAULT_ARGS)
+AP  = ansible-playbook -i $(INVENTORY) $(VAULT_ARGS) $(if $(PFSENSE_ENV),-e 'pfsense_env_file=$(PFSENSE_ENV)')
 # --limit also limits the localhost plays (report, firewalls), so add localhost back.
 # A comma list ("a,b") joins with a comma. A pattern with ":" ("all:!a") joins with ":".
 COMMA := ,

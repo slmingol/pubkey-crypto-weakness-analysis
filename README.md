@@ -141,7 +141,7 @@ Everything else is opt-in. Add each flag with `-e "flag=true"`.
 | `apply_crypto_policy` | Sets the system crypto policy to `FUTURE`. It raises the minimum RSA and DH size to 3072 bits and drops SHA-1 MACs and AES-128. It does **not** remove P-256 or Ed25519 | Fedora / RHEL |
 | `update_openssl_config` | Adds `MinProtocol` and `Curves` to `openssl.cnf` | Debian / Ubuntu |
 | `regenerate_self_signed` | Regenerates self-signed P-256 certs as P-384. Keeps subject and SAN. Finds the key by public key. Skips a cert with no matching key. Backs up originals. Does not restart services | All Linux |
-| `mitigate_pfsense` | Patches IPsec DH groups and OpenVPN curves (pfSense API v2). **Restarts tunnels** | pfSense |
+| `mitigate_pfsense` | **Broken.** It uses API paths that pfSense API v2 does not have. Do not use it yet | pfSense |
 | `mitigate_opnsense` | Rewrites weak DH groups in IPsec IKE and ESP proposals to `ecp384`. Works with `--check`. **Renegotiates tunnels** | OPNsense 24.1+ |
 
 ### Before you run the mitigation
@@ -287,17 +287,28 @@ The HTML report has a summary, a findings table with a collapsible host list for
 ## Firewalls
 
 <details>
-<summary><b>pfSense API setup</b></summary>
+<summary><b>pfSense: what the audit checks and how to turn it on</b></summary>
 
-Requires [pfSense-API](https://github.com/jaredhendrickson13/pfsense-api) v2 on the firewall. Set the credentials:
+`scripts/audit_pfsense.py` audits the firewall and adds it to the report as one host. It needs the [pfSense REST API](https://github.com/jaredhendrickson13/pfsense-api) v2 package on the firewall, and it only reads.
 
-```yaml
-# group_vars/all/vars.yml
-pfsense_host: "https://pfsense.example.com:443"
+It checks:
+- **Certificates and CAs** from the API: key type and size, curve, signature hash. A P-256 key is high. SHA-1 or RSA under 2048 bits is critical.
+- **TLS on the wire**, on the web GUI and on each HAProxy port that does SSL: the protocol versions and the key exchange groups it accepts. A P-256 group is high. P-384 and P-521 are medium. TLS 1.0 and 1.1 are high. This needs OpenSSL 3 (`OPENSSL=/path/to/openssl` if yours is older).
+- **SSH on the firewall**: key exchange, host key algorithms and MACs, from a handshake.
+- **OpenVPN servers and IPsec phase 1 and 2**: weak DH groups, curves and digests.
 
-# group_vars/all/vault.yml (encrypted with ansible-vault)
-vault_pfsense_api_secret: "your-api-key-here"
+Turn it on by giving it a credentials file, either in `config.mk` or on the command line:
+
+```bash
+# a file with two lines: PFSENSE_HOST=https://fw.example.lan:8443   and   PFSENSE_API_SECRET=...
+make audit PFSENSE_ENV=~/path/to/pfsense.env
 ```
+
+You can set `pfsense_host` and `pfsense_api_secret` as variables instead. Without credentials the audit prints "pfSense not audited".
+
+pfSense writes `/etc/ssh/sshd_config` itself, and it rewrites the file on a reboot or when you save the SSH settings. A manual edit is lost then, so the audit reports the firewall's `sshd` findings and does not fix them.
+
+The `mitigate_pfsense` flag still uses old API paths and does not work. Do not use it yet.
 
 </details>
 

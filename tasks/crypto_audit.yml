@@ -108,167 +108,57 @@
       when: _audit_json is defined
 
 
-- name: Crypto Audit - pfSense via REST API
+- name: Crypto Audit - pfSense (certificates, TLS, SSH, VPN)
   hosts: localhost
   connection: local
   become: false
   gather_facts: false
 
   tasks:
-    - name: Query pfSense IPsec Phase 1
-      ansible.builtin.uri:
-        url: "{{ pfsense_host }}/api/v2/vpn/ipsec/phase1"
-        method: GET
-        headers:
-          x-api-key: "{{ pfsense_api_secret }}"
-        validate_certs: false
-        timeout: 15
-        status_code: [200]
-      register: _pfs_p1
+    # scripts/audit_pfsense.py does the work. It needs the pfSense REST API v2.
+    # Give it credentials with pfsense_env_file (a file with PFSENSE_HOST= and
+    # PFSENSE_API_SECRET= lines), or with pfsense_host and pfsense_api_secret.
+    - name: Run the pfSense audit
+      ansible.builtin.command:
+        argv: >-
+          {{ ['python3', '-I', playbook_dir ~ '/../scripts/audit_pfsense.py']
+             + (['--env-file', pfsense_env_file] if pfsense_env_file is defined else []) }}
+      environment:
+        PFSENSE_HOST: "{{ pfsense_host | default('') }}"
+        PFSENSE_API_SECRET: "{{ pfsense_api_secret | default('') }}"
+      register: _pfs_raw
+      changed_when: false
       failed_when: false
-      when: pfsense_host is defined
+      check_mode: false
+      no_log: true
+      when: (pfsense_env_file is defined) or (pfsense_host is defined and pfsense_api_secret is defined)
 
-    - name: Query pfSense IPsec Phase 2
-      ansible.builtin.uri:
-        url: "{{ pfsense_host }}/api/v2/vpn/ipsec/phase2"
-        method: GET
-        headers:
-          x-api-key: "{{ pfsense_api_secret }}"
-        validate_certs: false
-        timeout: 15
-        status_code: [200]
-      register: _pfs_p2
-      failed_when: false
-      when: pfsense_host is defined
-
-    - name: Query pfSense OpenVPN servers
-      ansible.builtin.uri:
-        url: "{{ pfsense_host }}/api/v2/vpn/openvpn/server"
-        method: GET
-        headers:
-          x-api-key: "{{ pfsense_api_secret }}"
-        validate_certs: false
-        timeout: 15
-        status_code: [200]
-      register: _pfs_ovpn
-      failed_when: false
-      when: pfsense_host is defined
-
-    # DH group severity:
-    #   critical  : 1,2,5 (old MODP ≤1024), 22,23,24 (MODP+EC deprecated groups)
-    #   high      : 19 (P-256, disallowed Dec 2027)
-    #   medium    : 14 (MODP-2048, acceptable through Dec 2028)
-    #   ok        : 16,18,20,21,28,29,30,31
-    - name: Evaluate IPsec Phase 1 DH groups
+    - name: Read the pfSense result
       ansible.builtin.set_fact:
-        _pfs_p1_findings: >-
-          {{
-            _pfs_p1_findings | default([]) + [{
-              'id':      item.id | default('?'),
-              'descr':   item.descr | default('unnamed'),
-              'iketype': item.iketype | default('unknown'),
-              'dhgroup': item.dhgroup | default('?') | string,
-              'severity': (
-                'critical' if (item.dhgroup | string) in ['1','2','5','22','23','24']
-                else ('high' if (item.dhgroup | string) == '19'
-                else ('medium' if (item.dhgroup | string) == '14'
-                else 'ok'))
-              ),
-              'detail': (
-                'DH group ' ~ (item.dhgroup | string) ~ ' is disallowed NOW (NIST Dec 2026)'
-                if (item.dhgroup | string) in ['1','2','5','22','23','24']
-                else ('P-256 group 19 — deprecated, disallowed Dec 2027'
-                if (item.dhgroup | string) == '19'
-                else ('MODP-2048 group 14 — acceptable through Dec 2028'
-                if (item.dhgroup | string) == '14'
-                else 'acceptable'))
-              ),
-              'fix': (
-                'Change DH group to 20 (P-384), 21 (P-521), or 16 (MODP-4096)'
-                if (item.dhgroup | string) in ['1','2','5','19','22','23','24']
-                else 'Plan migration before Dec 2028'
-              )
-            }]
-          }}
-      loop: "{{ _pfs_p1.json.data | default([]) }}"
-      when: _pfs_p1.json is defined
+        pfsense_host_result: "{{ _pfs_raw.stdout | from_json }}"
+      when:
+        - _pfs_raw is not skipped
+        - (_pfs_raw.stdout | default('')) is search('^\\{')
+        - "'error' not in (_pfs_raw.stdout | from_json)"
 
-    - name: Evaluate IPsec Phase 2 PFS groups
-      ansible.builtin.set_fact:
-        _pfs_p2_findings: >-
-          {{
-            _pfs_p2_findings | default([]) + [{
-              'id':      item.id | default('?'),
-              'descr':   item.descr | default('unnamed'),
-              'pfsgroup': item.pfsgroup | default('0') | string,
-              'severity': (
-                'critical' if (item.pfsgroup | string) in ['1','2','5','22','23','24']
-                else ('high' if (item.pfsgroup | string) == '19'
-                else ('medium' if (item.pfsgroup | string) == '14'
-                else 'ok'))
-              ),
-              'detail': (
-                'PFS group ' ~ (item.pfsgroup | string) ~ ' is disallowed NOW'
-                if (item.pfsgroup | string) in ['1','2','5','22','23','24']
-                else ('P-256 PFS group 19 — deprecated, disallowed Dec 2027'
-                if (item.pfsgroup | string) == '19'
-                else ('MODP-2048 PFS group 14 — acceptable through Dec 2028'
-                if (item.pfsgroup | string) == '14'
-                else 'acceptable'))
-              ),
-              'fix': 'Change PFS group to 20 (P-384), 21 (P-521), or 16 (MODP-4096)'
-            }]
-          }}
-      loop: "{{ _pfs_p2.json.data | default([]) }}"
-      when: _pfs_p2.json is defined
-
-    - name: Evaluate OpenVPN ECDH curves
-      ansible.builtin.set_fact:
-        _pfs_ovpn_findings: >-
-          {{
-            _pfs_ovpn_findings | default([]) + [{
-              'vpnid':    item.vpnid | default('?') | string,
-              'descr':    item.description | default('unnamed'),
-              'curve':    item.ecdh_curve | default('none'),
-              'tls_min':  item.tls_version_min | default('unknown'),
-              'severity': (
-                'high' if item.ecdh_curve | default('') in ['prime256v1','secp256r1','P-256','secp224r1','P-224']
-                else ('medium' if item.ecdh_curve | default('') in ['secp384r1','P-384']
-                else 'ok')
-              ),
-              'detail': (
-                'P-256 ECDH curve — deprecated, disallowed Dec 2027'
-                if item.ecdh_curve | default('') in ['prime256v1','secp256r1','P-256']
-                else ('P-384 curve — acceptable through Dec 2028'
-                if item.ecdh_curve | default('') in ['secp384r1','P-384']
-                else 'acceptable or no curve set')
-              ),
-              'fix': 'Change ECDH curve to secp384r1 or secp521r1'
-            }]
-          }}
-      loop: "{{ _pfs_ovpn.json.data | default([]) }}"
-      when: _pfs_ovpn.json is defined
-
-    - name: Store pfSense audit result
+    - name: Store the pfSense summary
       ansible.builtin.set_fact:
         pfsense_audit_result:
-          api_status: "{{ _pfs_p1.status | default(0) }}"
-          reachable: "{{ (_pfs_p1.status | default(0)) == 200 }}"
-          ipsec_phase1: "{{ _pfs_p1_findings | default([]) }}"
-          ipsec_phase2: "{{ _pfs_p2_findings | default([]) }}"
-          openvpn: "{{ _pfs_ovpn_findings | default([]) }}"
-          critical_count: >-
-            {{
-              ((_pfs_p1_findings | default([]) | selectattr('severity','eq','critical') | list) +
-               (_pfs_p2_findings | default([]) | selectattr('severity','eq','critical') | list) +
-               (_pfs_ovpn_findings | default([]) | selectattr('severity','eq','critical') | list)) | length
-            }}
-          high_count: >-
-            {{
-              ((_pfs_p1_findings | default([]) | selectattr('severity','eq','high') | list) +
-               (_pfs_p2_findings | default([]) | selectattr('severity','eq','high') | list) +
-               (_pfs_ovpn_findings | default([]) | selectattr('severity','eq','high') | list)) | length
-            }}
+          api_status: "{{ pfsense_host_result.api_status | default(0) }}"
+          reachable: "{{ (pfsense_host_result.api_status | default(0)) == 200 }}"
+          critical_count: "{{ pfsense_host_result.critical_count | default(0) }}"
+          high_count: "{{ pfsense_host_result.high_count | default(0) }}"
+          notes: "{{ pfsense_host_result.notes | default([]) }}"
+          ipsec_phase1: []
+          ipsec_phase2: []
+          openvpn: []
+      when: pfsense_host_result is defined
+
+    - name: Say that pfSense was not audited
+      ansible.builtin.debug:
+        msg: "pfSense not audited. Set pfsense_env_file (or pfsense_host and pfsense_api_secret). For make: PFSENSE_ENV=<file> in config.mk."
+      when: pfsense_host_result is not defined
+
 
 - name: Crypto Audit - Compile Report
   hosts: localhost
@@ -295,6 +185,11 @@
           host(s) were unreachable. The report was not written. Check SSH access and known_hosts.
       when: (_host_results | default([])) | length == 0
 
+    - name: Add the firewall to the host results
+      ansible.builtin.set_fact:
+        _host_results: "{{ _host_results | default([]) + [pfsense_host_result] }}"
+      when: pfsense_host_result is defined
+
     - name: Ensure report output directory exists
       ansible.builtin.file:
         path: "{{ playbook_dir }}/../web/data"
@@ -309,11 +204,7 @@
         _hosts: "{{ _host_results | default([]) }}"
         _skipped: "{{ groups['all'] | map('extract', hostvars) | selectattr('crypto_audit_skipped', 'defined') | map(attribute='inventory_hostname') | list }}"
         _pfsense: "{{ pfsense_audit_result | default({}) }}"
-        _total_findings: >-
-          {{
-            (_hosts | map(attribute='finding_count') | map('int') | sum) +
-            ((_pfsense.critical_count | default(0) | int) + (_pfsense.high_count | default(0) | int))
-          }}
+        _total_findings: "{{ _hosts | map(attribute='finding_count') | map('int') | sum }}"
         _report:
           generated_at: "{{ now(utc=True).isoformat() }}"
           nist_reference: "NIST SP 800-131A Rev 3 + NSA/CISA/NIST joint advisory Dec 30 2026"
