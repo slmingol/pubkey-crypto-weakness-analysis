@@ -377,6 +377,15 @@ If `OPNSENSE_HOST` starts with `http://`, the API does not use TLS, and the audi
 
 Tested against a real OPNsense 26.1 that has 1 certificate, no tunnels and no OpenVPN instances. The IPsec and OpenVPN checks ran only against a mock API.
 
+**Fix the firewall's own `sshd`.** OPNsense rewrites `sshd_config`, but the file starts with `Include /usr/local/etc/ssh/sshd_config.d/*.conf`, and OPNsense leaves that folder alone. So one drop-in file is enough, with no cron job:
+
+```bash
+sh scripts/opnsense_harden_sshd.sh root@FIREWALL --check    # dry run: runs "sshd -t" on a temp copy
+sh scripts/opnsense_harden_sshd.sh root@FIREWALL            # install, reload sshd, roll back if sshd stops answering
+```
+
+The drop-in removes the NIST key exchange algorithms, SHA-1 and 64-bit MACs, and the `ssh-rsa`, ECDSA-256 and Ed25519 host key algorithms. The host key files stay, so clients need no `known_hosts` change. Keep a second SSH session open while you run it. To undo it, delete `sshd_config.d/10-crypto-hardening.conf` on the firewall and reload sshd. I did not verify that a firmware upgrade keeps the file.
+
 </details>
 
 <details>

@@ -17,6 +17,7 @@ scripts/render_report.py   JSON report to one self-contained HTML page
 scripts/serve_report.py     make serve: static server on IPv4 and IPv6 at once
 scripts/audit_pfsense.py    pfSense audit: certs, TLS on the wire, SSH, VPN. Runs on the controller, joins the report as a host. Its audit_ssh and finish functions are shared
 scripts/audit_opnsense.py   OPNsense audit: certs, TLS, SSH, IPsec proposals, OpenVPN. Imports audit_pfsense.py for the shared checks
+scripts/opnsense_harden_sshd.sh  run from your machine: installs the sshd drop-in on OPNsense (it has an Include line, so no cron). Keep its content in step with templates/10-crypto-hardening.conf.j2
 scripts/pfsense_harden_sshd.sh  runs ON the firewall from cron: keeps sshd_config hardened after pfSense rewrites it
 scripts/pfsense_harden_tls.py   limit HAProxy SSL listeners to X25519MLKEM768:X25519 through the API (dry run by default)
 scripts/pfsense_harden_webgui.sh  runs ON the firewall from cron: keeps ssl_ecdh_curve in the web GUI nginx config
