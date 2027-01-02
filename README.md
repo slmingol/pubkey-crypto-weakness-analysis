@@ -349,7 +349,38 @@ To undo it: remove the cron job and run `/etc/rc.restart_webgui`, which rewrites
 </details>
 
 <details>
-<summary><b>OPNsense (IPsec only)</b></summary>
+<summary><b>OPNsense: what the audit checks and how to turn it on</b></summary>
+
+`scripts/audit_opnsense.py` audits an OPNsense firewall and the report shows it as a host. It reads only and changes nothing. It checks:
+
+- Certificates and CAs (API): key type and size, curve, SHA-1 signatures.
+- TLS on the web GUI (handshake): accepted protocol versions and key exchange groups.
+- SSH on the firewall (handshake): key exchange, host key algorithms, MACs, host keys.
+- IPsec IKE and ESP proposals (API, swanctl connections): weak DH groups. A proposal with an ML-KEM part is skipped.
+- OpenVPN instances (API): P-256 curves and SHA-1 or MD5 digests.
+
+Make an API key and secret in System > Access > Users. Put them in a file (mode 600) and point `make` at it:
+
+```bash
+# opnsense.env
+OPNSENSE_HOST=https://fw.example.lan
+OPNSENSE_API_KEY=...
+OPNSENSE_API_SECRET=...
+```
+
+```bash
+make audit OPNSENSE_ENV=~/path/to/opnsense.env     # or set OPNSENSE_ENV in config.mk
+python3 -I scripts/audit_opnsense.py --env-file ~/path/to/opnsense.env    # the firewall alone
+```
+
+If `OPNSENSE_HOST` starts with `http://`, the API does not use TLS, and the audit does not probe the web GUI. It puts a note in the report. Use the `https://` address to get the TLS findings.
+
+Tested against a real OPNsense 26.1 that has 1 certificate, no tunnels and no OpenVPN instances. The IPsec and OpenVPN checks ran only against a mock API.
+
+</details>
+
+<details>
+<summary><b>OPNsense: fix IPsec proposals</b></summary>
 
 Use `mitigate_opnsense=true`. The play uses the OPNsense REST API for swanctl-based IPsec connections (OPNsense 24.1 or later).
 

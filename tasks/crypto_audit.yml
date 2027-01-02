@@ -160,6 +160,47 @@
       when: pfsense_host_result is not defined
 
 
+- name: Crypto Audit - OPNsense (certificates, TLS, SSH, VPN)
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+
+  tasks:
+    # scripts/audit_opnsense.py does the work. It reads the OPNsense API.
+    # Give it credentials with opnsense_env_file (a file with OPNSENSE_HOST=,
+    # OPNSENSE_API_KEY= and OPNSENSE_API_SECRET= lines), or with opnsense_host,
+    # opnsense_api_key and opnsense_api_secret.
+    - name: Run the OPNsense audit
+      ansible.builtin.command:
+        argv: >-
+          {{ ['python3', '-I', playbook_dir ~ '/../scripts/audit_opnsense.py']
+             + (['--env-file', opnsense_env_file] if opnsense_env_file is defined else []) }}
+      environment:
+        OPNSENSE_HOST: "{{ opnsense_host | default('') }}"
+        OPNSENSE_API_KEY: "{{ opnsense_api_key | default('') }}"
+        OPNSENSE_API_SECRET: "{{ opnsense_api_secret | default('') }}"
+      register: _opn_raw
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      no_log: true
+      when: (opnsense_env_file is defined) or (opnsense_host is defined and opnsense_api_key is defined and opnsense_api_secret is defined)
+
+    - name: Read the OPNsense result
+      ansible.builtin.set_fact:
+        opnsense_host_result: "{{ _opn_raw.stdout | from_json }}"
+      when:
+        - _opn_raw is not skipped
+        - (_opn_raw.stdout | default('')) is search('^\\{')
+        - "'error' not in (_opn_raw.stdout | from_json)"
+
+    - name: Say that OPNsense was not audited
+      ansible.builtin.debug:
+        msg: "OPNsense not audited. Set opnsense_env_file (or opnsense_host, opnsense_api_key and opnsense_api_secret). For make: OPNSENSE_ENV=<file> in config.mk."
+      when: opnsense_host_result is not defined
+
+
 - name: Crypto Audit - Compile Report
   hosts: localhost
   connection: local
@@ -189,6 +230,11 @@
       ansible.builtin.set_fact:
         _host_results: "{{ _host_results | default([]) + [pfsense_host_result] }}"
       when: pfsense_host_result is defined
+
+    - name: Add the OPNsense firewall to the host results
+      ansible.builtin.set_fact:
+        _host_results: "{{ _host_results | default([]) + [opnsense_host_result] }}"
+      when: opnsense_host_result is defined
 
     - name: Ensure report output directory exists
       ansible.builtin.file:

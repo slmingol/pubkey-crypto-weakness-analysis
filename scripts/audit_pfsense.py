@@ -150,6 +150,54 @@ def tls_findings(label, p):
     return out
 
 
+def audit_ssh(name, result, findings, notes, fix_hint):
+    """What does sshd on this host offer? Adds findings, host keys and the offered algorithms."""
+    offer = verify_offers.handshake(name, 22)
+    keys = []
+    if offer is None:
+        notes.append('SSH handshake failed: sshd not audited')
+    else:
+        for b in verify_offers.problems(offer, keep_classical=False):
+            if b.startswith('('):
+                continue
+            kind = 'sshd_kex' if (b.startswith(('ecdh', 'diffie')) ) else ('sshd_mac' if re.match(r'(hmac|umac)', b) else 'sshd_hka')
+            sev = 'critical' if b in ('ssh-rsa', 'ssh-dss') else ('high' if b in ('ecdh-sha2-nistp256', 'ssh-ed25519', 'ecdsa-sha2-nistp256') else 'medium')
+            findings.append(finding(sev, kind, b, f'The sshd offers {b}', fix_hint))
+        scan = subprocess.run(['ssh-keyscan', '-T', '5', name], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, stdin=subprocess.DEVNULL).stdout
+        for line in scan.splitlines():
+            if line.startswith('#') or not line.strip():
+                continue
+            fp = subprocess.run(['ssh-keygen', '-lf', '-'], input=line + '\n', stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True).stdout.split()
+            if len(fp) >= 4:
+                algo = fp[-1].strip('()')
+                keys.append({'file': 'host key', 'bits': int(fp[0]), 'algo': algo, 'offered': True})
+                if algo == 'ED25519':
+                    findings.append(finding('high', 'ssh_host_key', 'ssh_host_ed25519_key', 'Ed25519 host key — deprecated now, disallowed Dec 2027', 'Use an RSA-4096 or ECDSA-521 host key'))
+                elif algo == 'ECDSA' and int(fp[0]) == 256:
+                    findings.append(finding('high', 'ssh_host_key', 'ssh_host_ecdsa_key', 'P-256 ECDSA host key (256-bit) — deprecated now, disallowed Dec 2027', 'Use an ECDSA-521 or RSA-4096 host key'))
+        result['sshd_algos'] = {'kex': offer.get('kex', []), 'hka': offer.get('hka', []), 'macs': offer.get('macs', [])}
+    result.setdefault('sshd_algos', {'kex': [], 'hka': [], 'macs': []})
+    result['ssh_keys'] = keys
+
+
+def finish(result, findings, notes, tls_inventory):
+    """De-duplicate the findings, count them by severity, and print the result as JSON."""
+    # de-duplicate
+    seen, uniq = set(), []
+    for f in findings:
+        k = (f['type'], f['item'], f['detail'])
+        if k not in seen:
+            seen.add(k)
+            uniq.append(f)
+    result['findings'] = uniq
+    result['finding_count'] = len(uniq)
+    for s in ('critical', 'high', 'medium'):
+        result[s + '_count'] = sum(1 for f in uniq if f['severity'] == s)
+    result['notes'] = notes
+    result['tls_inventory'] = tls_inventory
+    print(json.dumps(result))
+
+
 # ── main ──────────────────────────────────────────────────────────────────────
 def read_env_file(path):
     env = {}
@@ -249,48 +297,9 @@ def main():
         else:
             notes.append('no OpenSSL 3 found: TLS groups and versions not probed (set OPENSSL=)')
 
-    # SSH on the firewall: what does sshd offer?
-    offer = verify_offers.handshake(name, 22)
-    keys = []
-    if offer is None:
-        notes.append('SSH handshake failed: sshd not audited')
-    else:
-        for b in verify_offers.problems(offer, keep_classical=False):
-            if b.startswith('('):
-                continue
-            kind = 'sshd_kex' if (b.startswith(('ecdh', 'diffie')) ) else ('sshd_mac' if re.match(r'(hmac|umac)', b) else 'sshd_hka')
-            sev = 'critical' if b in ('ssh-rsa', 'ssh-dss') else ('high' if b in ('ecdh-sha2-nistp256', 'ssh-ed25519', 'ecdsa-sha2-nistp256') else 'medium')
-            findings.append(finding(sev, kind, b, f'The firewall sshd offers {b}', 'pfSense writes sshd_config itself. See the README section on the firewall.'))
-        scan = subprocess.run(['ssh-keyscan', '-T', '5', name], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, stdin=subprocess.DEVNULL).stdout
-        for line in scan.splitlines():
-            if line.startswith('#') or not line.strip():
-                continue
-            fp = subprocess.run(['ssh-keygen', '-lf', '-'], input=line + '\n', stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True).stdout.split()
-            if len(fp) >= 4:
-                algo = fp[-1].strip('()')
-                keys.append({'file': 'host key', 'bits': int(fp[0]), 'algo': algo, 'offered': True})
-                if algo == 'ED25519':
-                    findings.append(finding('high', 'ssh_host_key', 'ssh_host_ed25519_key', 'Ed25519 host key — deprecated now, disallowed Dec 2027', 'Use an RSA-4096 or ECDSA-521 host key'))
-                elif algo == 'ECDSA' and int(fp[0]) == 256:
-                    findings.append(finding('high', 'ssh_host_key', 'ssh_host_ecdsa_key', 'P-256 ECDSA host key (256-bit) — deprecated now, disallowed Dec 2027', 'Use an ECDSA-521 or RSA-4096 host key'))
-        result['sshd_algos'] = {'kex': offer.get('kex', []), 'hka': offer.get('hka', []), 'macs': offer.get('macs', [])}
-    result.setdefault('sshd_algos', {'kex': [], 'hka': [], 'macs': []})
-    result['ssh_keys'] = keys
+    audit_ssh(name, result, findings, notes, 'pfSense writes sshd_config itself. See the README section on the firewall.')
 
-    # de-duplicate
-    seen, uniq = set(), []
-    for f in findings:
-        k = (f['type'], f['item'], f['detail'])
-        if k not in seen:
-            seen.add(k)
-            uniq.append(f)
-    result['findings'] = uniq
-    result['finding_count'] = len(uniq)
-    for s in ('critical', 'high', 'medium'):
-        result[s + '_count'] = sum(1 for f in uniq if f['severity'] == s)
-    result['notes'] = notes
-    result['tls_inventory'] = tls_inventory
-    print(json.dumps(result))
+    finish(result, findings, notes, tls_inventory)
     return 0
 
 

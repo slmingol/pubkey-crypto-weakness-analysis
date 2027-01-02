@@ -18,6 +18,7 @@ INVENTORY  = inventory/hosts
 
 # A file with PFSENSE_HOST=... and PFSENSE_API_SECRET=... lines. Turns on the pfSense audit.
 # PFSENSE_ENV = ~/path/to/pfsense.env
+# OPNSENSE_ENV = ~/path/to/opnsense.env   # OPNSENSE_HOST, OPNSENSE_API_KEY, OPNSENSE_API_SECRET
 
 # Report server (make serve). BIND '*' listens on 0.0.0.0 and :: (IPv4 and IPv6).
 # Use 0.0.0.0 for IPv4 only, or 127.0.0.1 for this machine only.

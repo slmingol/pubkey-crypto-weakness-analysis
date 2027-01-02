@@ -15,7 +15,8 @@ scripts/crypto_audit.py     the audit, run on each host by the script module (Py
 scripts/harden_legacy.sh   the mitigation for hosts with Python older than 3.9 (POSIX sh)
 scripts/render_report.py   JSON report to one self-contained HTML page
 scripts/serve_report.py     make serve: static server on IPv4 and IPv6 at once
-scripts/audit_pfsense.py    pfSense audit: certs, TLS on the wire, SSH, VPN. Runs on the controller, joins the report as a host
+scripts/audit_pfsense.py    pfSense audit: certs, TLS on the wire, SSH, VPN. Runs on the controller, joins the report as a host. Its audit_ssh and finish functions are shared
+scripts/audit_opnsense.py   OPNsense audit: certs, TLS, SSH, IPsec proposals, OpenVPN. Imports audit_pfsense.py for the shared checks
 scripts/pfsense_harden_sshd.sh  runs ON the firewall from cron: keeps sshd_config hardened after pfSense rewrites it
 scripts/pfsense_harden_tls.py   limit HAProxy SSL listeners to X25519MLKEM768:X25519 through the API (dry run by default)
 scripts/pfsense_harden_webgui.sh  runs ON the firewall from cron: keeps ssl_ecdh_curve in the web GUI nginx config
@@ -30,7 +31,7 @@ Makefile                   short commands (make help); config.mk holds site sett
 
 ## Design
 
-- `crypto_audit.yml` has 3 plays: Linux hosts (`scripts/crypto_audit.py` prints JSON between `__CRYPTOJSON__` markers), pfSense over its REST API, and a report play on localhost.
+- `crypto_audit.yml` has 4 plays: Linux hosts (`scripts/crypto_audit.py` prints JSON between `__CRYPTOJSON__` markers), pfSense over its REST API, OPNsense over its REST API, and a report play on localhost.
 - `crypto_mitigate.yml` has 6 plays: SSH (default: remove DSA host keys; opt-in `rekey_host_keys`, `remove_ed25519_host_key`, `deploy_sshd_dropin`), crypto policy, OpenSSL config, self-signed certs, pfSense, OPNsense. The other 5 are opt-in (`apply_crypto_policy`, `update_openssl_config`, `regenerate_self_signed`, `mitigate_pfsense`, `mitigate_opnsense`).
 - Severity: `critical` = disallowed now, `high` = disallowed Dec 31 2027, `medium` = deprecated Dec 31 2028. Weak MACs rate medium because the advisory does not name any MAC.
 - Plays that run on `localhost` set `become: false`. Otherwise an inventory with `ansible_become=yes` creates the report files as root.
@@ -55,5 +56,6 @@ Makefile                   short commands (make help); config.mk holds site sett
 - `mitigate_pfsense` uses the pfSense API v2 plural list paths, `encryption[].dhgroup` for phase 1, and the list index `id` for OpenVPN. Tested only against a mock API (and read-only on a real firewall with no tunnels).
 - System crypto policies (Fedora): `FUTURE` still allows P-256 and Ed25519. Removing them needs a custom policy module and would break HTTPS to many sites. Not automated.
 - The audit decides whether a host key counts by asking the running sshd (`ssh-keyscan`), not by the key file alone.
-- No OPNsense audit play yet. No `authorized_keys` scanner yet.
+- No `authorized_keys` scanner yet.
+- `audit_opnsense.py` ran on a real OPNsense 26.1 with no tunnels. The IPsec and OpenVPN checks ran only against a mock API. An `http://` OPNSENSE_HOST skips the web GUI TLS probe.
 - Ideas: cert expiry report, nginx/Apache cipher-string audit, DNSKEY algorithm check.
